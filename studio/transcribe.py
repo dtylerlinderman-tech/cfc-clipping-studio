@@ -51,44 +51,82 @@ def transcribe(video: Video, force: bool = False) -> dict:
 
 # --- Whisper -----------------------------------------------------------------
 
+CHUNK_SECONDS = 600   # transcribe 10 minutes at a time, so a long service fits in memory
+CUT_SEARCH = 30       # look this far back from each 10-minute mark for a quiet spot to cut at
+_model = None
+
+
+def _load_model():
+    """The speech model, loaded once and kept for the next video."""
+    global _model
+    if _model is None:
+        try:
+            from faster_whisper import WhisperModel
+        except ImportError as e:  # pragma: no cover
+            raise StudioError("faster-whisper is not installed. Run: pip install -r requirements.txt") from e
+        print(f"  Loading the speech model ({config.WHISPER_MODEL}); the first run downloads it...")
+        _model = WhisperModel(config.WHISPER_MODEL, device="auto", compute_type="int8")
+    return _model
+
+
+def _read(f: wave.Wave_read, start: int, count: int) -> np.ndarray:
+    f.setpos(start)
+    return np.frombuffer(f.readframes(count), dtype=np.int16).astype(np.float32) / 32768
+
+
+def _quiet_cut(f: wave.Wave_read, mark: int, rate: int) -> int:
+    """The quietest moment in the CUT_SEARCH seconds before `mark`, so no word is split."""
+    lo = max(0, mark - CUT_SEARCH * rate)
+    audio = _read(f, lo, mark - lo)
+    hop = rate // 10
+    n = len(audio) // hop
+    if n < 5:
+        return mark
+    rms = np.sqrt(np.mean(audio[: n * hop].reshape(n, hop) ** 2, axis=1))
+    smooth = np.convolve(rms, np.ones(5) / 5, mode="same")  # a half-second quiet stretch
+    return lo + int(np.argmin(smooth)) * hop + hop // 2
+
+
 def _whisper(wav: Path, duration: float) -> tuple[list[dict], list[dict]]:
-    try:
-        from faster_whisper import WhisperModel
-    except ImportError as e:  # pragma: no cover
-        raise StudioError("faster-whisper is not installed. Run: pip install -r requirements.txt") from e
-
-    print(f"  Loading the speech model ({config.WHISPER_MODEL}); the first run downloads it...")
-    model = WhisperModel(config.WHISPER_MODEL, device="auto", compute_type="int8")
-    # Pass decoded samples (16 kHz mono float32) rather than a path, so Whisper
-    # doesn't need its own audio decoder.
-    with wave.open(str(wav), "rb") as f:
-        samples = np.frombuffer(f.readframes(f.getnframes()), dtype=np.int16).astype(np.float32) / 32768
-    seg_iter, _info = model.transcribe(
-        samples,
-        language="en",
-        word_timestamps=True,
-        condition_on_previous_text=False,  # stops repeated-line loops during songs
-    )
-
+    model = _load_model()
     words: list[dict] = []
     segments: list[dict] = []
     started, last_pct = time.time(), -10
-    for seg in seg_iter:
-        segments.append({
-            "s": round(seg.start, 2), "e": round(seg.end, 2), "text": seg.text.strip(),
-            "no_speech": round(seg.no_speech_prob, 3), "logprob": round(seg.avg_logprob, 3),
-        })
-        if is_hallucination(segments[-1]):
-            continue  # keep the segment for music detection, but not its words
-        for w in seg.words or []:
-            token = w.word.strip()
-            if token:
-                words.append({"w": token, "s": round(w.start, 2), "e": round(w.end, 2)})
-        pct = int(100 * seg.end / max(duration, 1))
-        progress.update(seg.end / max(duration, 1))
-        if pct >= last_pct + 10:
-            last_pct = pct
-            print(f"  Transcribing... {min(pct, 100)}% ({int(time.time() - started)}s)")
+    with wave.open(str(wav), "rb") as f:
+        rate, total = f.getframerate(), f.getnframes()
+        pos = 0
+        while pos < total:
+            mark = pos + CHUNK_SECONDS * rate
+            cut = total if mark >= total - 60 * rate else _quiet_cut(f, mark, rate)
+            # Pass decoded samples (16 kHz mono float32) rather than a path, so Whisper
+            # doesn't need its own audio decoder.
+            samples = _read(f, pos, cut - pos)
+            offset = pos / rate
+            seg_iter, _info = model.transcribe(
+                samples,
+                language="en",
+                word_timestamps=True,
+                condition_on_previous_text=False,  # stops repeated-line loops during songs
+            )
+            for seg in seg_iter:
+                segments.append({
+                    "s": round(seg.start + offset, 2), "e": round(seg.end + offset, 2), "text": seg.text.strip(),
+                    "no_speech": round(seg.no_speech_prob, 3), "logprob": round(seg.avg_logprob, 3),
+                })
+                if is_hallucination(segments[-1]):
+                    continue  # keep the segment for music detection, but not its words
+                for w in seg.words or []:
+                    token = w.word.strip()
+                    if token:
+                        words.append({"w": token, "s": round(w.start + offset, 2), "e": round(w.end + offset, 2)})
+                done = (seg.end + offset) / max(duration, 1)
+                progress.update(min(done, 1.0))
+                pct = int(100 * done)
+                if pct >= last_pct + 10:
+                    last_pct = pct
+                    print(f"  Transcribing... {min(pct, 100)}% ({int(time.time() - started)}s)")
+            del samples
+            pos = cut
     return words, segments
 
 
