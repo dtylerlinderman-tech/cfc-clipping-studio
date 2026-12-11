@@ -18,6 +18,7 @@ import platform
 import re
 import subprocess
 import sys
+import threading
 import webbrowser
 from pathlib import Path
 from typing import Callable, TypeVar
@@ -30,6 +31,27 @@ from .util import StudioError
 
 T = TypeVar("T", bound=BaseModel)
 Check = Callable[[T], list[str]]
+
+# Who supplies Claude's reply in paste mode. None means the terminal (copy, paste,
+# press Enter). The web app sets this, per worker thread, to a function that shows
+# the prompt on the page and waits for the reply to be pasted there:
+#     fn(prompt_text, first_round) -> reply text
+_reply_source = threading.local()
+
+
+def set_reply_source(fn: Callable[[str, bool], str] | None) -> None:
+    _reply_source.fn = fn
+
+
+def reply_problem(text: str, prompt: str) -> str | None:
+    """Why pasted text is not Claude's reply, or None if it looks right."""
+    if not text.strip():
+        return "Nothing was pasted."
+    if text.strip() == prompt.strip() or prompt.strip()[:80] in text:
+        return "That's still the prompt, not Claude's reply. Copy Claude's reply instead."
+    if extract_json(text) is None:
+        return "That doesn't contain Claude's JSON reply. Use the copy button under Claude's whole reply."
+    return None
 
 
 def mode() -> str:
@@ -181,6 +203,9 @@ class _PasteAsker:
 
         prompt = self._full_prompt(message, first)
         self.prompt_path.write_text(prompt, encoding="utf-8")
+        web = getattr(_reply_source, "fn", None)
+        if web:
+            return self._parse(web(prompt, first), consume=False)
         copied = _copy_to_clipboard(self.prompt_path)
 
         print()
@@ -213,11 +238,9 @@ class _PasteAsker:
             if text is None:
                 print(f"  Couldn't read the clipboard here. Save Claude's reply as {self.reply_path} and press Enter.")
                 continue
-            if text.strip() == prompt.strip() or prompt.strip()[:80] in text:
-                print("  That's still the prompt, not Claude's reply. Copy the reply and press Enter again.")
-                continue
-            if "{" not in text:
-                print("  That doesn't look like Claude's reply. Click the copy button under the reply and press Enter.")
+            problem = reply_problem(text, prompt)
+            if problem:
+                print(f"  {problem} Then press Enter again.")
                 continue
             return self._parse(text, consume=False)
 

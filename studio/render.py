@@ -1,21 +1,23 @@
-"""Stage 5: cut, reframe to 9:16 and burn in captions with ffmpeg.
+"""Stage 5: cut, reframe to 9:16 and burn in the branded captions with ffmpeg.
 
-Phase 1 look: a centre crop and plain white captions, 2-3 words at a time, in the
-lower third above the Reels/Shorts buttons. Phase 3 adds the brand kit,
-word-by-word highlighting, the hook title, the logo and face tracking.
+The look comes from the brand kit (studio/brand.py): word-by-word captions with the
+spoken word highlighted and Claude's emphasis words in an accent colour, the hook
+title over the first seconds, and the logo in a corner. Face tracking keeps the
+speaker in frame.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
-from . import config
+from . import brand as brandkit
+from . import config, progress
 from .cut import caption_words
 from .ingest import Video
 from .reframe import track_speaker, write_sendcmd
 from .util import probe_video_size, run, slugify, write_json
 
-MAX_WORDS = 3
 ASS_HEADER = """[Script Info]
 ScriptType: v4.00+
 PlayResX: {w}
@@ -25,7 +27,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Caption,{font},84,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,1,0,0,0,100,100,0,0,1,6,2,2,90,90,{margin_v},1
+{styles}
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -46,7 +48,11 @@ def _clean_word(w: str) -> str:
     return w.rstrip(",.;:") or w
 
 
-def caption_groups(words: list[dict]) -> list[list[dict]]:
+def _norm(w: str) -> str:
+    return re.sub(r"[^a-z0-9']", "", w.lower().replace("\u2019", "'"))
+
+
+def caption_groups(words: list[dict], per_line: int = 3) -> list[list[dict]]:
     """Split words into short on-screen lines, breaking at sentence ends and pauses."""
     groups: list[list[dict]] = []
     cur: list[dict] = []
@@ -54,25 +60,124 @@ def caption_groups(words: list[dict]) -> list[list[dict]]:
         cur.append(w)
         nxt = words[i + 1] if i + 1 < len(words) else None
         ends_thought = w["w"].endswith((".", "?", "!", ",", ";", ":"))
-        if not nxt or len(cur) >= MAX_WORDS or ends_thought or nxt["s"] - w["e"] > 0.5:
+        if not nxt or len(cur) >= per_line or ends_thought or nxt["s"] - w["e"] > 0.5:
             groups.append(cur)
             cur = []
     return groups
 
 
-def write_ass(path: Path, words: list[dict], clip_start: float, clip_end: float) -> None:
+def emphasis_marks(words: list[dict], emphasis: list[str]) -> set[int]:
+    """Indexes of the words that are (part of) one of Claude's emphasis words or phrases."""
+    toks = [_norm(w["w"]) for w in words]
+    marks: set[int] = set()
+    for phrase in emphasis or []:
+        p = [t for t in (_norm(x) for x in phrase.split()) if t]
+        if not p:
+            continue
+        for i in range(len(toks) - len(p) + 1):
+            if toks[i: i + len(p)] == p:
+                marks.update(range(i, i + len(p)))
+    return marks
+
+
+def _styles(kit: dict, w: int, h: int) -> str:
+    cap, hook = brandkit.font(kit["caption_font"]), brandkit.font(kit["hook_font"])
+    white = brandkit.ass_color(kit["caption_color"])
+    if kit["caption_box"]:
+        # BorderStyle 3 draws a box behind each line; "Outline" is its padding.
+        cap_rest = f"{brandkit.ass_color(kit['box_color'], kit['box_opacity'])},{brandkit.ass_color(kit['box_color'], kit['box_opacity'])}"
+        cap_border = "3,16,0"
+    else:
+        cap_rest = "&H00000000,&H80000000"
+        cap_border = "1,5,2"
+    margin_v = int(h * kit["caption_position"] / 100)
+    hook_box = brandkit.ass_color(kit["hook_box_color"])
+    hook_v = int(h * kit["hook_position"] / 100)
+    return "\n".join([
+        f"Style: Caption,{cap['family']},{kit['caption_size']},{white},{white},{cap_rest},"
+        f"{int(cap['bold'])},0,0,0,100,100,0,0,{cap_border},2,90,150,{margin_v},1",
+        f"Style: Hook,{hook['family']},{kit['hook_size']},{brandkit.ass_color(kit['hook_color'])},"
+        f"{brandkit.ass_color(kit['hook_color'])},{hook_box},{hook_box},{int(hook['bold'])},0,0,0,100,100,0,0,"
+        f"3,24,0,8,110,110,{hook_v},1",
+    ])
+
+
+def _caption_text(group: list[dict], current: int | None, marks: set[int], offset: int, kit: dict) -> str:
+    out = []
+    for k, w in enumerate(group):
+        text = _clean_word(w["w"])
+        if kit["uppercase"]:
+            text = text.upper()
+        color = None
+        if offset + k in marks:
+            color = kit["emphasis_color"]
+        if k == current:
+            color = kit["highlight_color"] if offset + k not in marks else kit["emphasis_color"]
+        out.append(f"{{\\c{brandkit.inline_color(color)}}}{text}{{\\r}}" if color else text)
+    return " ".join(out)
+
+
+def hook_text(hook: str, emphasis: list[str], kit: dict) -> str:
+    """The hook title, with any emphasis words in it picked out in the highlight colour."""
+    words = [{"w": x} for x in hook.split()]
+    marks = emphasis_marks(words, emphasis)
+    out = []
+    for i, w in enumerate(words):
+        t = w["w"].replace("{", "(").replace("}", ")")
+        out.append(f"{{\\c{brandkit.inline_color(kit['highlight_color'])}}}{t}{{\\r}}" if i in marks else t)
+    return " ".join(out)
+
+
+def write_ass(path: Path, words: list[dict], clip_start: float, clip_end: float,
+              hook: str = "", emphasis: list[str] | None = None, kit: dict | None = None) -> None:
+    """Word-by-word captions: each line shows 2-4 words, and the word being said is
+    highlighted as it is spoken. Emphasis words keep their accent colour throughout."""
+    kit = kit or brandkit.load()
     w, h = config.VERTICAL_W, config.VERTICAL_H
-    lines = [ASS_HEADER.format(w=w, h=h, font=config.CAPTION_FONT, margin_v=int(h * 0.27))]
-    groups = caption_groups(caption_words(words))
+    lines = [ASS_HEADER.format(w=w, h=h, styles=_styles(kit, w, h))]
+    shown = caption_words(words)
+    marks = emphasis_marks(shown, emphasis or [])
+    groups = caption_groups(shown, kit["words_per_line"])
+    offset = 0
+    duration = clip_end - clip_start
     for k, g in enumerate(groups):
-        start = g[0]["s"] - clip_start
         # Hold each line until the next one starts (or briefly after the last word).
         nxt = groups[k + 1][0]["s"] if k + 1 < len(groups) else None
-        end = (nxt if nxt is not None and nxt - g[-1]["e"] < 1.0 else g[-1]["e"] + 0.3) - clip_start
-        end = min(end, clip_end - clip_start)
-        text = " ".join(_clean_word(x["w"]) for x in g)
-        lines.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Caption,,0,0,0,,{text}")
+        line_end = nxt if nxt is not None and nxt - g[-1]["e"] < 1.0 else g[-1]["e"] + 0.3
+        for i, word in enumerate(g):
+            a = (g[0]["s"] if i == 0 else word["s"]) - clip_start
+            b = (g[i + 1]["s"] if i + 1 < len(g) else line_end) - clip_start
+            a, b = max(0.0, a), min(b, duration)
+            if b - a < 0.01:
+                continue
+            lines.append(f"Dialogue: 0,{_ass_time(a)},{_ass_time(b)},Caption,,0,0,0,,"
+                         f"{_caption_text(g, i, marks, offset, kit)}")
+        offset += len(g)
+    if kit["hook_on"] and hook.strip():
+        end = min(kit["hook_seconds"], duration)
+        lines.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(end)},Hook,,0,0,0,,"
+                     f"{{\\fad(120,250)}}{hook_text(hook.strip(), emphasis or [], kit)}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def brand_filters(kit: dict, frame: str, ass_name: str, fonts: Path) -> tuple[list[str], str]:
+    """Extra ffmpeg inputs and the filter graph for the reframed, captioned and
+    logo-stamped picture (output label [v])."""
+    W, H = config.VERTICAL_W, config.VERTICAL_H
+    fdir = fonts.as_posix().replace(":", "\\:")
+    graph = (f"[0:v]{frame},scale={W}:{H}:flags=lanczos,setsar=1,"
+             f"ass={ass_name}:fontsdir='{fdir}'")
+    logo = brandkit.logo_path(kit["logo_file"]) if kit["logo_on"] else None
+    if not logo:
+        return [], graph + "[v]"
+    lw = int(W * kit["logo_width"] / 100) // 2 * 2
+    margin_x, top, bottom = 70, int(H * 0.06), int(H * 0.13)
+    x = {"top-left": f"{margin_x}", "bottom-left": f"{margin_x}", "top-right": f"W-w-{margin_x}",
+         "bottom-right": f"W-w-{margin_x}", "top-center": "(W-w)/2"}[kit["logo_position"]]
+    y = f"{top}" if kit["logo_position"].startswith("top") else f"H-h-{bottom}"
+    graph += (f"[base];[1:v]scale={lw}:-1,format=rgba,colorchannelmixer=aa={kit['logo_opacity'] / 100:.2f}[logo];"
+              f"[base][logo]overlay={x}:{y}[v]")
+    return ["-i", str(logo.resolve())], graph
 
 
 def _crop_filter(src_w: int, src_h: int) -> str:
@@ -88,43 +193,54 @@ def clip_filename(video: Video, clip: dict) -> str:
     return f"{video.date}_{slugify(video.title, 30)}_{clip['n']:02d}_{slugify(clip.get('hook_title', 'clip'), 40)}.mp4"
 
 
-def render_clips(video: Video, clips: list[dict]) -> list[Path]:
+def render_clip(video: Video, clip: dict, total: int | None = None) -> Path:
+    """Render one clip into media/<video>/clips/ and return its path.
+
+    `clip` needs start, end, n, hook_title and words (the words inside the clip).
+    """
     out_dir = video.workdir / "clips"
     out_dir.mkdir(parents=True, exist_ok=True)
     src_w, src_h = probe_video_size(Path(video.path))
-    crop = _crop_filter(src_w, src_h)
-    outputs = []
-    for clip in clips:
-        name = clip_filename(video, clip)
-        ass_name = f"{Path(name).stem}.ass"
-        write_ass(out_dir / ass_name, clip["words"], clip["start"], clip["end"])
-        duration = clip["end"] - clip["start"]
-        print(f"  Rendering clip {clip['n']} of {len(clips)} ({duration:.0f}s): {clip.get('hook_title', '')}")
-        frame = crop
-        crop_w = int(src_h * config.VERTICAL_W / config.VERTICAL_H) // 2 * 2
-        if config.FACE_TRACK and src_w > crop_w:
-            track = track_speaker(str(Path(video.path).resolve()), clip["start"], duration, src_w, src_h, crop_w)
-            if track:
-                cmd_name = f"{Path(name).stem}.cmd"
-                write_sendcmd(out_dir / cmd_name, track, duration)
-                frame = f"sendcmd=f={cmd_name},crop={crop_w}:{src_h}:{track[0][1]}:0"
-            else:
-                print("    No face found to follow; using a centre crop.")
-        vf = (f"{frame},scale={config.VERTICAL_W}:{config.VERTICAL_H}:flags=lanczos,setsar=1,"
-              f"ass={ass_name}")
-        # Run inside the clips folder so the subtitle path needs no escaping.
-        run([
-            "ffmpeg", "-y", "-v", "error",
-            "-ss", f"{clip['start']:.2f}", "-i", str(Path(video.path).resolve()), "-t", f"{duration:.2f}",
-            "-vf", vf,
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
-            "-movflags", "+faststart",
-            name,
-        ], cwd=out_dir)
-        clip["file"] = name
-        outputs.append(out_dir / name)
+    name = clip_filename(video, clip)
+    ass_name = f"{Path(name).stem}.ass"
+    kit = brandkit.load()
+    write_ass(out_dir / ass_name, clip["words"], clip["start"], clip["end"],
+              clip.get("hook_title", ""), clip.get("emphasis_words") or [], kit)
+    duration = clip["end"] - clip["start"]
+    of = f" of {total}" if total else ""
+    print(f"  Rendering clip {clip['n']}{of} ({duration:.0f}s): {clip.get('hook_title', '')}")
+    frame = _crop_filter(src_w, src_h)
+    crop_w = int(src_h * config.VERTICAL_W / config.VERTICAL_H) // 2 * 2
+    if config.FACE_TRACK and src_w > crop_w:
+        track = track_speaker(str(Path(video.path).resolve()), clip["start"], duration, src_w, src_h, crop_w)
+        if track:
+            cmd_name = f"{Path(name).stem}.cmd"
+            write_sendcmd(out_dir / cmd_name, track, duration)
+            frame = f"sendcmd=f={cmd_name},crop={crop_w}:{src_h}:{track[0][1]}:0"
+        else:
+            print("    No face found to follow; using a centre crop.")
+    extra, graph = brand_filters(kit, frame, ass_name, brandkit.render_font_dir())
+    # Run inside the clips folder so the subtitle path needs no escaping.
+    run([
+        "ffmpeg", "-y", "-v", "error",
+        "-ss", f"{clip['start']:.2f}", "-t", f"{duration:.2f}", "-i", str(Path(video.path).resolve()),
+        *extra,
+        "-filter_complex", graph, "-map", "[v]", "-map", "0:a?",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
+        "-movflags", "+faststart",
+        name,
+    ], cwd=out_dir)
+    clip["file"] = name
+    return out_dir / name
 
+
+def render_clips(video: Video, clips: list[dict]) -> list[Path]:
+    outputs = []
+    for k, clip in enumerate(clips):
+        progress.update(k / len(clips))
+        outputs.append(render_clip(video, clip, total=len(clips)))
+    progress.update(1.0)
     summary = [{k: v for k, v in c.items() if k != "words"} for c in clips]
-    write_json(out_dir / "clips.json", summary)
+    write_json(video.workdir / "clips" / "clips.json", summary)
     return outputs

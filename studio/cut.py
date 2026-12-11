@@ -61,12 +61,8 @@ def clean_cuts(moments: list[dict], transcript: dict,
             print(f"  Skipped {label}: only {duration:.0f}s once cleaned up.")
             continue
 
-        # Cut in the silence around the first and last words.
         w0, w1 = sentences[a]["w0"], sentences[b]["w1"]
-        gap_before = words[w0]["s"] - (words[w0 - 1]["e"] if w0 > 0 else 0.0)
-        gap_after = (words[w1 + 1]["s"] if w1 + 1 < len(words) else words[w1]["e"] + 1.0) - words[w1]["e"]
-        start = max(0.0, words[w0]["s"] - min(0.3, gap_before / 2))
-        end = words[w1]["e"] + min(0.5, gap_after / 2)
+        start, end = pad_into_silence(words, w0, w1)
 
         if any(min(end, c["end"]) - max(start, c["start"]) > 0.5 * (end - start) for c in clips):
             print(f"  Skipped {label}: it repeats a stronger clip.")
@@ -85,6 +81,26 @@ def clean_cuts(moments: list[dict], transcript: dict,
     for n, c in enumerate(clips, 1):
         c["n"] = n
     return clips
+
+
+def pad_into_silence(words: list[dict], w0: int, w1: int) -> tuple[float, float]:
+    """Cut points in the pauses around words w0..w1, so no word is clipped."""
+    gap_before = words[w0]["s"] - (words[w0 - 1]["e"] if w0 > 0 else 0.0)
+    gap_after = (words[w1 + 1]["s"] if w1 + 1 < len(words) else words[w1]["e"] + 1.0) - words[w1]["e"]
+    start = max(0.0, words[w0]["s"] - min(0.3, gap_before / 2))
+    end = words[w1]["e"] + min(0.5, gap_after / 2)
+    return round(start, 2), round(end, 2)
+
+
+def word_span(words: list[dict], start: float, end: float) -> tuple[int, int] | None:
+    """Indexes of the first and last whole word between start and end."""
+    inside = [i for i, w in enumerate(words) if w["s"] >= start - 0.05 and w["e"] <= end + 0.05]
+    return (inside[0], inside[-1]) if inside else None
+
+
+def music_overlap(start: float, end: float, music: list[list[float]], tolerance: float = 0.5) -> list[list[float]]:
+    """Music sections that overlap start..end by more than `tolerance` seconds."""
+    return [m for m in music if min(end, m[1]) - max(start, m[0]) > tolerance]
 
 
 def caption_words(words: list[dict]) -> list[dict]:

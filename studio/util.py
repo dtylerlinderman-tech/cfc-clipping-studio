@@ -38,6 +38,32 @@ def run(cmd: list[str], cwd: Path | None = None) -> str:
     return proc.stdout
 
 
+def run_ffmpeg(cmd: list[str], duration: float, cwd: Path | None = None) -> None:
+    """Run an ffmpeg command, reporting how far along it is to the web progress bar."""
+    from . import progress
+    if not progress.active():
+        run(cmd, cwd)
+        return
+    cmd = cmd[:1] + ["-progress", "pipe:1", "-nostats"] + cmd[1:]
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, encoding="utf-8", errors="replace")
+    import threading
+    err: list[str] = []
+    t = threading.Thread(target=lambda: err.extend(proc.stderr), daemon=True)
+    t.start()
+    for line in proc.stdout:
+        if line.startswith("out_time_us=") and duration > 0:
+            try:
+                progress.update(int(line.split("=", 1)[1]) / 1e6 / duration)
+            except ValueError:
+                pass
+    proc.wait()
+    t.join(timeout=5)
+    if proc.returncode != 0:
+        tail = "".join(err[-15:]).strip()
+        raise StudioError(f"Command failed: {cmd[0]}\n{tail}")
+
+
 def probe_duration(path: Path) -> float:
     out = run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(path)])
     return float(json.loads(out)["format"]["duration"])

@@ -18,7 +18,7 @@ from .cut import caption_words
 from .ingest import Video
 from .ai import ask_structured
 from .selection import transcript_lines
-from .util import StudioError, fmt_time, read_json, run, slugify, write_json
+from .util import StudioError, fmt_time, read_json, run_ffmpeg, slugify, write_json
 
 MIN_SERMON_SECONDS = 8 * 60
 
@@ -161,8 +161,9 @@ def render_sermon(video: Video, transcript: dict, bounds: dict) -> Path:
     if duration < MIN_SERMON_SECONDS:
         print(f"  Warning: the sermon is only {fmt_time(duration)} long. Check the start and end.")
 
-    words = transcript["words"][transcript["sentences"][bounds["start_sentence"]]["w0"]:
-                                transcript["sentences"][bounds["end_sentence"]]["w1"] + 1]
+    w0 = bounds.get("w0", transcript["sentences"][bounds["start_sentence"]]["w0"])
+    w1 = bounds.get("w1", transcript["sentences"][bounds["end_sentence"]]["w1"])
+    words = transcript["words"][w0: w1 + 1]
     write_srt(out_dir / f"{stem}.srt", caption_words(words), start)
     post = (f"{bounds.get('title') or video.title}\n\n{bounds.get('description', '').strip()}\n\n"
             f"Sermon from {video.date}, {fmt_time(duration)}.\n"
@@ -171,7 +172,7 @@ def render_sermon(video: Video, transcript: dict, bounds: dict) -> Path:
 
     print(f"  Rendering the full sermon ({fmt_time(duration)}). This takes a few minutes...")
     fade_out = max(0.0, duration - 0.5)
-    run([
+    run_ffmpeg([
         "ffmpeg", "-y", "-v", "error",
         "-ss", f"{start:.2f}", "-i", str(Path(video.path).resolve()), "-t", f"{duration:.2f}",
         "-af", f"afade=t=in:d=0.4,afade=t=out:st={fade_out:.2f}:d=0.5",
@@ -179,5 +180,27 @@ def render_sermon(video: Video, transcript: dict, bounds: dict) -> Path:
         "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
         "-movflags", "+faststart",
         f"{stem}.mp4",
-    ], cwd=out_dir)
+    ], duration, cwd=out_dir)
     return out_dir / f"{stem}.mp4"
+
+
+def set_sermon_range(video: Video, transcript: dict, bounds: dict, start: float, end: float) -> dict:
+    """New start and end picked by hand (in the web app), snapped to whole words.
+
+    Keeps the title and description; raises StudioError if there is no speech there.
+    """
+    from .cut import word_span
+    words, sentences = transcript["words"], transcript["sentences"]
+    span = word_span(words, start, end)
+    if span is None:
+        raise StudioError("There is no speech between those points.")
+    w0, w1 = span
+    prev_end = words[w0 - 1]["e"] if w0 > 0 else 0.0
+    next_start = words[w1 + 1]["s"] if w1 + 1 < len(words) else video.duration
+    a = next(x["i"] for x in sentences if x["w1"] >= w0)
+    b = next(x["i"] for x in reversed(sentences) if x["w0"] <= w1)
+    bounds = {**bounds, "start_sentence": a, "end_sentence": b, "w0": w0, "w1": w1,
+              "start": round(max(prev_end, words[w0]["s"] - 0.75), 2),
+              "end": round(min(next_start, words[w1]["e"] + 1.5, video.duration), 2)}
+    write_json(video.workdir / "sermon.json", bounds)
+    return bounds

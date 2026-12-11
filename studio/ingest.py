@@ -7,7 +7,7 @@ import shutil
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import config
+from . import config, progress
 from .util import StudioError, probe_duration, read_json, slugify, write_json
 
 
@@ -75,6 +75,12 @@ def _import_file(src: Path, title: str | None) -> Video:
     return _save(Video(video_id, title, date, str(src), probe_duration(dest), str(dest)))
 
 
+def _report_download(d: dict) -> None:
+    total = d.get("total_bytes") or d.get("total_bytes_estimate")
+    if d.get("status") == "downloading" and total:
+        progress.update(d.get("downloaded_bytes", 0) / total)
+
+
 def _download(url: str, title: str | None) -> Video:
     try:
         import yt_dlp
@@ -104,7 +110,8 @@ def _download(url: str, title: str | None) -> Video:
         "merge_output_format": "mp4",
         "quiet": True,
         "no_warnings": True,
-        "noprogress": False,
+        "noprogress": progress.active(),  # the web app shows its own progress bar
+        "progress_hooks": [_report_download],
     }
     print(f"  Downloading \"{title}\"...")
     with yt_dlp.YoutubeDL(opts) as ydl:

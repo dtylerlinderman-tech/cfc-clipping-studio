@@ -24,9 +24,6 @@ CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
 # chat at claude.ai) or "auto" (the API when a key or `ant auth login` is set up).
 AI_MODE = os.getenv("AI_MODE", "auto").strip().lower()
 
-# Caption look for Phase 1 (the brand kit replaces this in Phase 3).
-CAPTION_FONT = os.getenv("CAPTION_FONT", "Arial")
-
 # "Clip this" mode limits, in seconds.
 CLIP_MIN_SECONDS = 30
 CLIP_MAX_SECONDS = 90

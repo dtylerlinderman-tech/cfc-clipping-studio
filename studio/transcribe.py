@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import config
+from . import config, progress
 from .ingest import Video
 from .util import StudioError, fmt_time, read_json, run, write_json
 
@@ -85,6 +85,7 @@ def _whisper(wav: Path, duration: float) -> tuple[list[dict], list[dict]]:
             if token:
                 words.append({"w": token, "s": round(w.start, 2), "e": round(w.end, 2)})
         pct = int(100 * seg.end / max(duration, 1))
+        progress.update(seg.end / max(duration, 1))
         if pct >= last_pct + 10:
             last_pct = pct
             print(f"  Transcribing... {min(pct, 100)}% ({int(time.time() - started)}s)")
