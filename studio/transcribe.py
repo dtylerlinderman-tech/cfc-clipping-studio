@@ -1,0 +1,206 @@
+"""Stage 2: transcribe with word timings, group words into sentences, and find the music.
+
+Output (transcript.json in the video's folder):
+  words      [{w, s, e}]                     every spoken word with start/end seconds
+  sentences  [{i, s, e, text, w0, w1, music}] w0..w1 index into words
+  music      [[start, end], ...]              stretches to keep every clip out of
+"""
+
+from __future__ import annotations
+
+import re
+import time
+import wave
+from pathlib import Path
+
+import numpy as np
+
+from . import config
+from .ingest import Video
+from .util import StudioError, fmt_time, read_json, run, write_json
+
+SENTENCE_END = re.compile(r"[.?!][\"')\]]*$")
+MUSIC_MARKERS = re.compile(r"♪|♫|\[(music|singing|applause)\]|\((music|singing)\)", re.I)
+
+
+def transcribe(video: Video, force: bool = False) -> dict:
+    out_path = video.workdir / "transcript.json"
+    if out_path.exists() and not force:
+        print("  Using the saved transcript.")
+        return read_json(out_path)
+
+    wav = video.workdir / "audio16k.wav"
+    if not wav.exists():
+        print("  Extracting audio...")
+        run(["ffmpeg", "-y", "-v", "error", "-i", video.path, "-vn", "-ac", "1", "-ar", "16000", str(wav)])
+
+    words, segments = _whisper(wav, video.duration)
+    if not words:
+        raise StudioError("No speech was found in this video.")
+    music = find_music(words, segments, _energy_per_second(wav), video.duration)
+    sentences = build_sentences(words, music)
+
+    data = {"model": config.WHISPER_MODEL, "words": words, "segments": segments,
+            "sentences": sentences, "music": music}
+    write_json(out_path, data)
+    music_total = sum(e - s for s, e in music)
+    print(f"  {len(words)} words, {len(sentences)} sentences; "
+          f"{len(music)} music section(s) totalling {fmt_time(music_total)} will be left out.")
+    return data
+
+
+# --- Whisper -----------------------------------------------------------------
+
+def _whisper(wav: Path, duration: float) -> tuple[list[dict], list[dict]]:
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError as e:  # pragma: no cover
+        raise StudioError("faster-whisper is not installed. Run: pip install -r requirements.txt") from e
+
+    print(f"  Loading the speech model ({config.WHISPER_MODEL}); the first run downloads it...")
+    model = WhisperModel(config.WHISPER_MODEL, device="auto", compute_type="int8")
+    # Pass decoded samples (16 kHz mono float32) rather than a path, so Whisper
+    # doesn't need its own audio decoder.
+    with wave.open(str(wav), "rb") as f:
+        samples = np.frombuffer(f.readframes(f.getnframes()), dtype=np.int16).astype(np.float32) / 32768
+    seg_iter, _info = model.transcribe(
+        samples,
+        language="en",
+        word_timestamps=True,
+        condition_on_previous_text=False,  # stops repeated-line loops during songs
+    )
+
+    words: list[dict] = []
+    segments: list[dict] = []
+    started, last_pct = time.time(), -10
+    for seg in seg_iter:
+        segments.append({
+            "s": round(seg.start, 2), "e": round(seg.end, 2), "text": seg.text.strip(),
+            "no_speech": round(seg.no_speech_prob, 3), "logprob": round(seg.avg_logprob, 3),
+        })
+        if is_hallucination(segments[-1]):
+            continue  # keep the segment for music detection, but not its words
+        for w in seg.words or []:
+            token = w.word.strip()
+            if token:
+                words.append({"w": token, "s": round(w.start, 2), "e": round(w.end, 2)})
+        pct = int(100 * seg.end / max(duration, 1))
+        if pct >= last_pct + 10:
+            last_pct = pct
+            print(f"  Transcribing... {min(pct, 100)}% ({int(time.time() - started)}s)")
+    return words, segments
+
+
+def is_hallucination(seg: dict) -> bool:
+    """Whisper invents short lines ("You", "Thank you.") over countdown music or
+    silence. They come with a high no-speech score; real speech doesn't."""
+    letters = re.sub(r"[^a-z ]", "", seg["text"].lower()).strip()
+    if not letters:
+        return True
+    return seg["no_speech"] > 0.6 and len(letters.split()) <= 3
+
+
+# --- Music detection ---------------------------------------------------------
+
+def _energy_per_second(wav: Path) -> np.ndarray:
+    """Loudness (dB) of each one-second slice of the 16 kHz mono audio."""
+    with wave.open(str(wav), "rb") as f:
+        rate = f.getframerate()
+        audio = np.frombuffer(f.readframes(f.getnframes()), dtype=np.int16).astype(np.float32) / 32768
+    n = len(audio) // rate
+    if n == 0:
+        return np.zeros(0)
+    rms = np.sqrt(np.mean(audio[: n * rate].reshape(n, rate) ** 2, axis=1))
+    return 20 * np.log10(rms + 1e-6)
+
+
+def _segment_sounds_sung(seg: dict, words: list[dict]) -> bool:
+    if MUSIC_MARKERS.search(seg["text"]) or seg["no_speech"] > 0.6:
+        return True
+    inside = [w for w in words if w["s"] >= seg["s"] - 0.05 and w["e"] <= seg["e"] + 0.05]
+    if len(inside) < 3:
+        return False
+    span = seg["e"] - seg["s"]
+    mean_word = sum(w["e"] - w["s"] for w in inside) / len(inside)
+    # Speech runs at ~2.5 words/s with short words; singing stretches each word.
+    return mean_word > 0.55 and len(inside) / max(span, 0.1) < 1.6
+
+
+def find_music(words: list[dict], segments: list[dict], energy: np.ndarray,
+               duration: float) -> list[list[float]]:
+    """Mark worship songs and band sections.
+
+    A second counts as music if Whisper's segment there sounds sung (long, drawn-out
+    words, a music marker or a high no-speech score), or if the audio is loud while
+    nobody is speaking. Short blips are ignored; only stretches of 12 s or more count,
+    padded by 2 s on each side to keep clips well clear of the music.
+    """
+    n = int(np.ceil(duration))
+    if n == 0:
+        return []
+    raw = np.zeros(n, dtype=bool)
+    has_words = np.zeros(n, dtype=bool)
+    for w in words:
+        has_words[int(w["s"]): min(n, int(np.ceil(w["e"])))] = True
+    for seg in segments:
+        if _segment_sounds_sung(seg, words):
+            raw[int(seg["s"]): min(n, int(np.ceil(seg["e"])))] = True
+
+    if len(energy):
+        energy = np.pad(energy, (0, max(0, n - len(energy))), constant_values=-120)[:n]
+        speech_level = np.median(energy[has_words]) if has_words.any() else -20
+        raw |= (~has_words) & (energy > speech_level - 10)
+
+    # Majority vote over an 11 s window smooths out stray seconds.
+    smooth = np.convolve(raw.astype(float), np.ones(11) / 11, mode="same") > 0.5
+
+    regions: list[list[float]] = []
+    i = 0
+    while i < n:
+        if smooth[i]:
+            j = i
+            while j < n and smooth[j]:
+                j += 1
+            if regions and i - regions[-1][1] < 8:  # merge gaps under 8 s
+                regions[-1][1] = j
+            else:
+                regions.append([i, j])
+            i = j
+        else:
+            i += 1
+    # Pad each side by up to 2 s, but only through seconds where nobody is speaking,
+    # so the first and last words of the sermon aren't swallowed.
+    out = []
+    for s, e in regions:
+        if e - s < 12:
+            continue
+        for _ in range(2):
+            if s > 0 and not has_words[s - 1]:
+                s -= 1
+            if e < n and not has_words[e]:
+                e += 1
+        out.append([round(float(s), 2), round(min(duration, float(e)), 2)])
+    return out
+
+
+# --- Sentences ----------------------------------------------------------------
+
+def build_sentences(words: list[dict], music: list[list[float]]) -> list[dict]:
+    sentences: list[dict] = []
+    start = 0
+    for i, w in enumerate(words):
+        last = i == len(words) - 1
+        gap = 0 if last else words[i + 1]["s"] - w["e"]
+        length = i - start + 1
+        if last or SENTENCE_END.search(w["w"]) or gap > 1.2 or length >= 45:
+            chunk = words[start: i + 1]
+            s, e = chunk[0]["s"], chunk[-1]["e"]
+            overlap = sum(max(0, min(e, me) - max(s, ms)) for ms, me in music)
+            sentences.append({
+                "i": len(sentences), "s": s, "e": e,
+                "text": " ".join(x["w"] for x in chunk),
+                "w0": start, "w1": i,
+                "music": bool(overlap > 0.3 * max(e - s, 0.1)),
+            })
+            start = i + 1
+    return sentences

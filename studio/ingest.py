@@ -1,0 +1,116 @@
+"""Stage 1: get the sermon video onto disk, from a YouTube link or a local file."""
+
+from __future__ import annotations
+
+import datetime as dt
+import shutil
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from . import config
+from .util import StudioError, probe_duration, read_json, slugify, write_json
+
+
+@dataclass
+class Video:
+    video_id: str      # folder name, e.g. 2026-12-07_walking-in-faith
+    title: str
+    date: str          # YYYY-MM-DD (service date when known)
+    source: str        # the link or original file path
+    duration: float
+    path: str          # local video file
+
+    @property
+    def workdir(self) -> Path:
+        return config.MEDIA_DIR / self.video_id
+
+
+def _is_url(source: str) -> bool:
+    return source.startswith(("http://", "https://", "www.", "youtube.com", "youtu.be"))
+
+
+def _save(video: Video) -> Video:
+    write_json(video.workdir / "video.json", asdict(video))
+    return video
+
+
+def _find_existing(source: str) -> Video | None:
+    """Re-use an earlier download of the same link or file."""
+    if not config.MEDIA_DIR.exists():
+        return None
+    for meta in config.MEDIA_DIR.glob("*/video.json"):
+        data = read_json(meta)
+        if data.get("source") == source and Path(data.get("path", "")).exists():
+            return Video(**data)
+    return None
+
+
+def ingest(source: str, title: str | None = None) -> Video:
+    if not _is_url(source):
+        source = str(Path(source).expanduser().resolve())
+    existing = _find_existing(source)
+    if existing:
+        print(f"  Using the copy saved earlier: {existing.path}")
+        if title and title != existing.title:
+            existing.title = title
+            _save(existing)
+        return existing
+    if _is_url(source):
+        return _download(source, title)
+    return _import_file(Path(source), title)
+
+
+def _import_file(src: Path, title: str | None) -> Video:
+    if not src.exists():
+        raise StudioError(f"File not found: {src}")
+    date = dt.date.fromtimestamp(src.stat().st_mtime).isoformat()
+    title = title or src.stem
+    video_id = f"{date}_{slugify(title)}"
+    workdir = config.MEDIA_DIR / video_id
+    workdir.mkdir(parents=True, exist_ok=True)
+    dest = workdir / f"source{src.suffix.lower()}"
+    if not dest.exists():
+        print(f"  Copying {src.name} into the media folder...")
+        shutil.copy2(src, dest)
+    return _save(Video(video_id, title, date, str(src), probe_duration(dest), str(dest)))
+
+
+def _download(url: str, title: str | None) -> Video:
+    try:
+        import yt_dlp
+    except ImportError as e:  # pragma: no cover
+        raise StudioError("yt-dlp is not installed. Run: pip install -r requirements.txt") from e
+
+    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True}) as ydl:
+        try:
+            info = ydl.extract_info(url, download=False)
+        except yt_dlp.utils.DownloadError as e:
+            raise StudioError(f"Could not open that link: {e}") from e
+    if info.get("is_live"):
+        raise StudioError("That stream is still live. Try again once the livestream has ended.")
+
+    title = title or info.get("title") or "sermon"
+    upload = info.get("release_date") or info.get("upload_date")
+    date = dt.datetime.strptime(upload, "%Y%m%d").date().isoformat() if upload else dt.date.today().isoformat()
+    video_id = f"{date}_{slugify(title)}"
+    workdir = config.MEDIA_DIR / video_id
+    workdir.mkdir(parents=True, exist_ok=True)
+
+    opts = {
+        "outtmpl": str(workdir / "source.%(ext)s"),
+        # Best video up to 1080p (higher only adds download time for a 9:16 crop), plus best audio.
+        "format": "bv*+ba/b",
+        "format_sort": ["res:1080", "ext:mp4:m4a"],
+        "merge_output_format": "mp4",
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": False,
+    }
+    print(f"  Downloading \"{title}\"...")
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        ydl.download([url])
+    files = sorted(workdir.glob("source.*"))
+    if not files:
+        raise StudioError("The download finished but no video file was saved.")
+    path = files[0]
+    return _save(Video(video_id, title, date, url, probe_duration(path), str(path)))

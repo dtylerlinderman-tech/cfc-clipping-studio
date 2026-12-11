@@ -1,0 +1,235 @@
+"""The one place the app asks Claude for a decision, in one of two ways.
+
+api    The app calls the Claude API itself (needs an API key or `ant auth login`).
+paste  No key needed: the app copies a ready-made prompt, you paste it into a new
+       chat at claude.ai, then copy Claude's reply back. Uses your normal Claude plan.
+
+AI_MODE in .env picks one; the default "auto" uses the API when credentials are set
+up and the paste option otherwise.
+
+Either way the reply is checked, and if it breaks a rule Claude is asked once to fix it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+import webbrowser
+from pathlib import Path
+from typing import Callable, TypeVar
+
+import anthropic
+from pydantic import BaseModel, ValidationError
+
+from . import config
+from .util import StudioError
+
+T = TypeVar("T", bound=BaseModel)
+Check = Callable[[T], list[str]]
+
+
+def mode() -> str:
+    if config.AI_MODE in ("api", "paste"):
+        return config.AI_MODE
+    has_key = os.getenv("ANTHROPIC_API_KEY") or os.getenv("ANTHROPIC_AUTH_TOKEN")
+    has_login = (Path.home() / ".config" / "anthropic").exists()  # from `ant auth login`
+    return "api" if has_key or has_login else "paste"
+
+
+def ask_structured(name: str, system: str, request: str, model_cls: type[T], workdir: Path,
+                   check: Check | None = None, what: str = "a decision") -> tuple[T, list[str]]:
+    """Ask Claude, validate the reply, and retry once if it breaks a rule.
+
+    Returns the reply and any problems left after the retry (the caller decides what
+    to drop). Raises StudioError if no usable reply comes back.
+    """
+    paste = mode() == "paste"
+    asker = _PasteAsker(name, system, model_cls, workdir) if paste else _ApiAsker(system, model_cls)
+    result: T | None = None
+    errs: list[str] = []
+    message = request
+    for attempt in (1, 2):
+        if not paste:
+            print(f"  Asking Claude ({config.CLAUDE_MODEL}) for {what}..." if attempt == 1
+                  else "  Asking Claude to fix its reply...")
+        result, read_error = asker.ask(message, first=attempt == 1)
+        errs = [read_error] if read_error else (check(result) if check else [])
+        if not errs:
+            break
+        if attempt == 1:
+            print("  Claude's reply has problems; asking it to fix them:")
+            for e in errs:
+                print(f"    - {e}")
+        message = ("Please fix these problems and reply again with the complete JSON:\n- " + "\n- ".join(errs))
+    if result is None:
+        raise StudioError("Claude's reply could not be read. Run the command again to retry.")
+    return result, errs
+
+
+# --- API ---------------------------------------------------------------------
+
+class _ApiAsker:
+    def __init__(self, system: str, model_cls: type[BaseModel]):
+        self.client = anthropic.Anthropic()
+        self.system = system
+        self.model_cls = model_cls
+        self.messages: list[dict] = []
+
+    def ask(self, message: str, first: bool):
+        self.messages.append({"role": "user", "content": message})
+        try:
+            resp = self.client.beta.messages.parse(
+                model=config.CLAUDE_MODEL,
+                max_tokens=16000,
+                system=self.system,
+                messages=self.messages,
+                output_format=self.model_cls,
+                # If a safety check declines the request, the API retries it on a
+                # suitable fallback model instead of returning nothing.
+                betas=["server-side-fallback-2026-07-01"],
+                fallbacks="default",
+            )
+        except anthropic.AuthenticationError as e:
+            raise StudioError("Claude API key missing or invalid. Put ANTHROPIC_API_KEY in clipping-studio/.env, "
+                              "or set AI_MODE=paste to use your Claude chat instead.") from e
+        except anthropic.RateLimitError as e:
+            raise StudioError("Claude API rate limit hit. Wait a minute and run the command again.") from e
+        except anthropic.APIConnectionError as e:
+            raise StudioError("Could not reach the Claude API. Check the internet connection.") from e
+        except anthropic.APIStatusError as e:
+            raise StudioError(f"Claude API error {e.status_code}: {e.message}") from e
+        if resp.stop_reason == "refusal":
+            raise StudioError("Claude declined this request.")
+        self.messages.append({"role": "assistant", "content": resp.content})
+        if resp.parsed_output is None:
+            return None, "The reply did not match the expected format."
+        return resp.parsed_output, None
+
+
+# --- Paste into claude.ai --------------------------------------------------------
+
+def _copy_to_clipboard(path: Path) -> bool:
+    system = platform.system()
+    try:
+        if system == "Darwin":
+            subprocess.run(["pbcopy"], input=path.read_bytes(), check=True)
+        elif system == "Windows":
+            subprocess.run(["powershell", "-NoProfile", "-Command",
+                            f"Get-Content -Raw -Encoding UTF8 -LiteralPath '{path}' | Set-Clipboard"],
+                           check=True, capture_output=True)
+        else:
+            return False
+        return True
+    except (OSError, subprocess.CalledProcessError):
+        return False
+
+
+def _read_clipboard() -> str | None:
+    system = platform.system()
+    try:
+        if system == "Darwin":
+            out = subprocess.run(["pbpaste"], capture_output=True, check=True).stdout
+        elif system == "Windows":
+            out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                  "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Raw"],
+                                 capture_output=True, check=True).stdout
+        else:
+            return None
+        return out.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def extract_json(text: str) -> dict | None:
+    """Pull the JSON object out of a chat reply (with or without a ``` code block)."""
+    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
+    candidate = fenced.group(1) if fenced else text[text.find("{"): text.rfind("}") + 1]
+    if not candidate:
+        return None
+    try:
+        data = json.loads(candidate)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+class _PasteAsker:
+    def __init__(self, name: str, system: str, model_cls: type[BaseModel], workdir: Path):
+        self.name = name
+        self.system = system
+        self.model_cls = model_cls
+        self.prompt_path = workdir / f"{name}-prompt.txt"
+        self.reply_path = workdir / f"{name}-reply.txt"
+
+    def _full_prompt(self, message: str, first: bool) -> str:
+        if not first:
+            return message
+        schema = json.dumps(self.model_cls.model_json_schema(), indent=1)
+        return (f"{self.system}\n\n---\n\n{message}\n\n---\n\n"
+                "Reply with only a JSON object that matches this JSON Schema, and no other text:\n\n"
+                f"{schema}\n")
+
+    def ask(self, message: str, first: bool):
+        # A reply saved earlier (e.g. by hand, or by the web app later) is used as-is.
+        if first and self.reply_path.exists():
+            print(f"  Using Claude's reply saved in {self.reply_path.name}")
+            return self._parse(self.reply_path.read_text(encoding="utf-8"), consume=True)
+
+        prompt = self._full_prompt(message, first)
+        self.prompt_path.write_text(prompt, encoding="utf-8")
+        copied = _copy_to_clipboard(self.prompt_path)
+
+        print()
+        if first:
+            print("  > Your turn: get Claude's choice from your own Claude chat")
+            print(f"    1. {'The prompt is copied.' if copied else 'Open this file and copy all of it: ' + str(self.prompt_path)}")
+            print("    2. In the browser window that opens (claude.ai), paste it into a NEW chat and send.")
+            print("    3. When Claude finishes, click the copy button under its reply.")
+            print("    4. Come back here and press Enter.")
+            if sys.stdin.isatty():  # only when someone is at the keyboard
+                webbrowser.open("https://claude.ai/new")
+        else:
+            print("  > Claude needs to fix a few things.")
+            print(f"    1. {'The fix-up message is copied.' if copied else 'Copy everything in: ' + str(self.prompt_path)}")
+            print("    2. Paste it into the SAME Claude chat and send.")
+            print("    3. Copy Claude's new reply, come back here and press Enter.")
+
+        while True:
+            try:
+                answer = input("  Press Enter once Claude's reply is copied (or type q to stop): ").strip().lower()
+            except EOFError:
+                raise StudioError(
+                    f"No one is here to paste Claude's reply. Save the reply as {self.reply_path} "
+                    "and run the same command again.") from None
+            if answer == "q":
+                raise StudioError("Stopped. The prompt is saved in " + str(self.prompt_path))
+            text = _read_clipboard()
+            if text is None and self.reply_path.exists():
+                text = self.reply_path.read_text(encoding="utf-8")
+            if text is None:
+                print(f"  Couldn't read the clipboard here. Save Claude's reply as {self.reply_path} and press Enter.")
+                continue
+            if text.strip() == prompt.strip() or prompt.strip()[:80] in text:
+                print("  That's still the prompt, not Claude's reply. Copy the reply and press Enter again.")
+                continue
+            if "{" not in text:
+                print("  That doesn't look like Claude's reply. Click the copy button under the reply and press Enter.")
+                continue
+            return self._parse(text, consume=False)
+
+    def _parse(self, text: str, consume: bool):
+        if consume:
+            self.reply_path.unlink(missing_ok=True)
+        data = extract_json(text)
+        if data is None:
+            return None, "The reply was not a single JSON object."
+        try:
+            return self.model_cls.model_validate(data), None
+        except ValidationError as e:
+            first_error = e.errors()[0]
+            where = ".".join(str(p) for p in first_error["loc"])
+            return None, f"The JSON doesn't match the schema ({where}: {first_error['msg']})."
