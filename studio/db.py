@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS clips (
     render          TEXT NOT NULL DEFAULT 'queued',    -- queued | rendering | ready | failed
     file            TEXT,
     version         INTEGER NOT NULL DEFAULT 0,        -- bumps on each render (busts the player cache)
-    error           TEXT
+    error           TEXT,
+    kind            TEXT NOT NULL DEFAULT 'short'      -- short (vertical clip) | highlight (wide passage)
 );
 """
 
@@ -89,8 +90,11 @@ def conn() -> sqlite3.Connection:
                 _conn.execute("ALTER TABLE videos ADD COLUMN series_id INTEGER REFERENCES series(id) ON DELETE SET NULL")
             if "thumb" not in cols:  # JSON: the sermon's YouTube thumbnail settings and state
                 _conn.execute("ALTER TABLE videos ADD COLUMN thumb TEXT")
-            if "cover" not in {r["name"] for r in _conn.execute("PRAGMA table_info(clips)")}:
+            ccols = {r["name"] for r in _conn.execute("PRAGMA table_info(clips)")}
+            if "cover" not in ccols:
                 _conn.execute("ALTER TABLE clips ADD COLUMN cover TEXT")  # JSON: the clip's cover
+            if "kind" not in ccols:
+                _conn.execute("ALTER TABLE clips ADD COLUMN kind TEXT NOT NULL DEFAULT 'short'")
         return _conn
 
 
@@ -140,7 +144,8 @@ def list_videos() -> list[dict]:
     with _lock:
         rows = conn().execute("""
             SELECT v.*,
-                   (SELECT COUNT(*) FROM clips c WHERE c.video_id = v.id) AS clip_count,
+                   (SELECT COUNT(*) FROM clips c WHERE c.video_id = v.id AND c.kind = 'short') AS clip_count,
+                   (SELECT COUNT(*) FROM clips c WHERE c.video_id = v.id AND c.kind = 'highlight') AS highlight_count,
                    (SELECT COUNT(*) FROM clips c WHERE c.video_id = v.id AND c.status = 'approved') AS approved_count
             FROM videos v ORDER BY COALESCE(v.date, '') DESC, v.id DESC""").fetchall()
     out = []
@@ -183,13 +188,14 @@ def video_by_folder(folder: str) -> dict | None:
 
 # --- clips ---------------------------------------------------------------------
 
-def replace_clips(vid: int, clips: list[dict]) -> None:
+def replace_clips(vid: int, clips: list[dict], kind: str = "short") -> None:
+    """Replace this video's clips of one kind; the other kind is left alone."""
     with _lock:
         c = conn()
         c.execute("BEGIN")
-        c.execute("DELETE FROM clips WHERE video_id = ?", (vid,))
+        c.execute("DELETE FROM clips WHERE video_id = ? AND kind = ?", (vid, kind))
         for clip in clips:
-            fields = {"video_id": vid, **_encode({k: clip[k] for k in (
+            fields = {"video_id": vid, "kind": kind, **_encode({k: clip[k] for k in (
                 "n", "start", "end", "hook_title", "emphasis_words", "reason", "score",
                 "status", "render", "file", "version", "cover") if k in clip})}
             c.execute(f"INSERT INTO clips ({', '.join(f'"{k}"' for k in fields)}) VALUES ({', '.join('?' * len(fields))})",
@@ -197,10 +203,13 @@ def replace_clips(vid: int, clips: list[dict]) -> None:
         c.execute("COMMIT")
 
 
-def clips_for(vid: int) -> list[dict]:
+def clips_for(vid: int, kind: str | None = None) -> list[dict]:
     with _lock:
-        return [_clip(r) for r in conn().execute(
-            "SELECT * FROM clips WHERE video_id = ? ORDER BY n", (vid,)).fetchall()]
+        if kind:
+            rows = conn().execute("SELECT * FROM clips WHERE video_id = ? AND kind = ? ORDER BY n", (vid, kind))
+        else:
+            rows = conn().execute("SELECT * FROM clips WHERE video_id = ? ORDER BY kind DESC, n", (vid,))
+        return [_clip(r) for r in rows.fetchall()]
 
 
 def get_clip(cid: int) -> dict | None:

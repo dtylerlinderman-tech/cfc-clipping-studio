@@ -163,25 +163,36 @@ def _process(vid: int) -> None:
         _sermon(vid, v, video, transcript)
         return
 
-    _set_stage(vid, "selecting", "Choosing moments")
-    from .selection import select_moments
-    moments = select_moments(video, transcript, force=bool(v["reselect"]))
+    wide = v["mode"] == "highlights"
+    kind = "highlight" if wide else "short"
+    from .selection import select_highlights, select_moments
+    if wide:
+        _set_stage(vid, "selecting", "Choosing highlights")
+        moments = select_highlights(video, transcript, force=bool(v["reselect"]))
+    else:
+        _set_stage(vid, "selecting", "Choosing moments")
+        moments = select_moments(video, transcript, force=bool(v["reselect"]))
 
     _set_stage(vid, "cutting", "Cleaning up the cuts")
-    existing = db.clips_for(vid)
+    existing = db.clips_for(vid, kind)
     if v["reselect"] or not existing:
-        clips = clean_cuts(moments, transcript)
+        if wide:
+            clips = clean_cuts(moments, transcript, config.HIGHLIGHT_MIN_SECONDS, config.HIGHLIGHT_MAX_SECONDS)
+            clips = clips[:config.HIGHLIGHT_COUNT]
+        else:
+            clips = clean_cuts(moments, transcript)
         if not clips:
-            raise StudioError("No usable clips were found. Try Re-run > Find new clips.")
+            raise StudioError("No usable highlights were found. Try Run again > Find new highlights." if wide
+                              else "No usable clips were found. Try Re-run > Find new clips.")
         for c in clips:
-            c.update(status="pending", render="queued", file=None, version=0)
+            c.update(status="pending", render="queued", file=None, version=0, kind=kind)
         _remove_clip_files(video, existing)
-        db.replace_clips(vid, clips)
+        db.replace_clips(vid, clips, kind)
         db.update_video(vid, reselect=0)
 
-    todo = [c for c in db.clips_for(vid)
+    todo = [c for c in db.clips_for(vid, kind)
             if c["render"] != "ready" or not c["file"] or not (video.workdir / "clips" / c["file"]).exists()]
-    _set_stage(vid, "rendering", f"Rendering {len(todo)} clips")
+    _set_stage(vid, "rendering", f"Rendering {len(todo)} {'highlights' if wide else 'clips'}")
     for k, c in enumerate(todo):
         progress.update(k / max(1, len(todo)))
         _render_one(video, transcript, c, total=len(todo))
@@ -275,7 +286,7 @@ def thumb_settings(v: dict) -> dict:
 
 
 def _make_cover(cid: int) -> None:
-    from .thumbnails import clip_cover, title_lines
+    from .thumbnails import clip_cover, sermon_thumbnail, title_lines
     c = db.get_clip(cid)
     if not c:
         return
@@ -284,12 +295,19 @@ def _make_cover(cid: int) -> None:
     db.update_clip(cid, cover={**cov, "state": "making", "error": None})
     video = _video_obj(v)
     _, art = _series_art(v)
-    name = f"{v['folder']}_{c['n']:02d}_cover.jpg"
-    print(f"  Making the cover for clip {c['n']}")
+    src = str(Path(video.path).resolve())
+    art = art if cov["use_series"] else None
     try:
-        clip_cover(str(Path(video.path).resolve()), c["start"], c["end"], title_lines(cov["lines"]), cov["label"],
-                   video.workdir / "thumbnails" / name, at=cov["at"], theme=cov["theme"],
-                   series_art=art if cov["use_series"] else None)
+        if c.get("kind") == "highlight":  # a 16:9 YouTube thumbnail, like the full sermon's
+            name = f"{v['folder']}_highlight-{c['n']:02d}_thumbnail.jpg"
+            print(f"  Making the thumbnail for highlight {c['n']}")
+            sermon_thumbnail(src, title_lines(cov["lines"]), cov["label"], video.workdir / "thumbnails" / name,
+                             start=c["start"], end=c["end"], at=cov["at"], theme=cov["theme"], series_art=art)
+        else:
+            name = f"{v['folder']}_{c['n']:02d}_cover.jpg"
+            print(f"  Making the cover for clip {c['n']}")
+            clip_cover(src, c["start"], c["end"], title_lines(cov["lines"]), cov["label"],
+                       video.workdir / "thumbnails" / name, at=cov["at"], theme=cov["theme"], series_art=art)
     except Exception as e:
         print(f"  Cover for clip {c['n']} failed: {e}")
         _finish_cover(cid, cov, {"state": "failed", "error": _cover_error(e)})

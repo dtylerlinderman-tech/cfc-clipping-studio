@@ -1,5 +1,8 @@
 """Stage 5: cut, reframe to 9:16 and burn in the branded captions with ffmpeg.
 
+Highlights ("Mine for highlights") stay wide (16:9): no crop, the same captions and
+hook title scaled for a landscape frame, and no logo.
+
 The look comes from the brand kit (studio/brand.py): word-by-word captions with the
 spoken word highlighted and Claude's emphasis words in an accent colour, the hook
 title over the first seconds, and the logo in a corner. Face tracking keeps the
@@ -16,7 +19,7 @@ from . import config, progress
 from .cut import caption_words
 from .ingest import Video
 from .reframe import track_speaker, write_sendcmd
-from .util import probe_video_size, run, slugify, write_json
+from .util import probe_video_size, run, run_ffmpeg, slugify, write_json
 
 ASS_HEADER = """[Script Info]
 ScriptType: v4.00+
@@ -80,25 +83,36 @@ def emphasis_marks(words: list[dict], emphasis: list[str]) -> set[int]:
     return marks
 
 
-def _styles(kit: dict, w: int, h: int) -> str:
+# On a wide frame the kit's sizes (set for 1080x1920) are scaled down by this much.
+WIDE_SCALE = 0.8
+
+
+def _styles(kit: dict, w: int, h: int, wide: bool = False) -> str:
     cap, hook = brandkit.font(kit["caption_font"]), brandkit.font(kit["hook_font"])
+    k = WIDE_SCALE if wide else 1.0
     white = brandkit.ass_color(kit["caption_color"])
     if kit["caption_box"]:
         # BorderStyle 3 draws a box behind each line; "Outline" is its padding.
         cap_rest = f"{brandkit.ass_color(kit['box_color'], kit['box_opacity'])},{brandkit.ass_color(kit['box_color'], kit['box_opacity'])}"
-        cap_border = "3,16,0"
+        cap_border = f"3,{round(16 * k)},0"
     else:
         cap_rest = "&H00000000,&H80000000"
         cap_border = "1,5,2"
-    margin_v = int(h * kit["caption_position"] / 100)
     hook_box = brandkit.ass_color(kit["hook_box_color"])
-    hook_v = int(h * kit["hook_position"] / 100)
+    if wide:
+        # Captions along the bottom; the hook title as a lower third just above them,
+        # over the speaker's chest (the head is in the top third of a service shot).
+        margin_v, cap_side = int(h * 0.07), 240
+        hook_align, hook_v, hook_side = 2, int(h * 0.24), 240
+    else:
+        margin_v, cap_side = int(h * kit["caption_position"] / 100), 90
+        hook_align, hook_v, hook_side = 8, int(h * kit["hook_position"] / 100), 110
     return "\n".join([
-        f"Style: Caption,{cap['family']},{kit['caption_size']},{white},{white},{cap_rest},"
-        f"{int(cap['bold'])},0,0,0,100,100,0,0,{cap_border},2,90,150,{margin_v},1",
-        f"Style: Hook,{hook['family']},{kit['hook_size']},{brandkit.ass_color(kit['hook_color'])},"
+        f"Style: Caption,{cap['family']},{round(kit['caption_size'] * k)},{white},{white},{cap_rest},"
+        f"{int(cap['bold'])},0,0,0,100,100,0,0,{cap_border},2,{cap_side},{cap_side if wide else 150},{margin_v},1",
+        f"Style: Hook,{hook['family']},{round(kit['hook_size'] * k)},{brandkit.ass_color(kit['hook_color'])},"
         f"{brandkit.ass_color(kit['hook_color'])},{hook_box},{hook_box},{int(hook['bold'])},0,0,0,100,100,0,0,"
-        f"3,24,0,8,110,110,{hook_v},1",
+        f"3,{round(24 * k)},0,{hook_align},{hook_side},{hook_side},{hook_v},1",
     ])
 
 
@@ -129,15 +143,17 @@ def hook_text(hook: str, emphasis: list[str], kit: dict) -> str:
 
 
 def write_ass(path: Path, words: list[dict], clip_start: float, clip_end: float,
-              hook: str = "", emphasis: list[str] | None = None, kit: dict | None = None) -> None:
-    """Word-by-word captions: each line shows 2-4 words, and the word being said is
-    highlighted as it is spoken. Emphasis words keep their accent colour throughout."""
+              hook: str = "", emphasis: list[str] | None = None, kit: dict | None = None,
+              wide: bool = False) -> None:
+    """Word-by-word captions: each line shows 2-4 words (two more on a wide video), and
+    the word being said is highlighted as it is spoken. Emphasis words keep their accent
+    colour throughout."""
     kit = kit or brandkit.load()
-    w, h = config.VERTICAL_W, config.VERTICAL_H
-    lines = [ASS_HEADER.format(w=w, h=h, styles=_styles(kit, w, h))]
+    w, h = (config.WIDE_W, config.WIDE_H) if wide else (config.VERTICAL_W, config.VERTICAL_H)
+    lines = [ASS_HEADER.format(w=w, h=h, styles=_styles(kit, w, h, wide))]
     shown = caption_words(words)
     marks = emphasis_marks(shown, emphasis or [])
-    groups = caption_groups(shown, kit["words_per_line"])
+    groups = caption_groups(shown, kit["words_per_line"] + (2 if wide else 0))
     offset = 0
     duration = clip_end - clip_start
     for k, g in enumerate(groups):
@@ -154,20 +170,21 @@ def write_ass(path: Path, words: list[dict], clip_start: float, clip_end: float,
                          f"{_caption_text(g, i, marks, offset, kit)}")
         offset += len(g)
     if kit["hook_on"] and hook.strip():
-        end = min(kit["hook_seconds"], duration)
+        end = min(max(kit["hook_seconds"], 4.0) if wide else kit["hook_seconds"], duration)
         lines.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(end)},Hook,,0,0,0,,"
                      f"{{\\fad(120,250)}}{hook_text(hook.strip(), emphasis or [], kit)}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def brand_filters(kit: dict, frame: str, ass_name: str, fonts: Path) -> tuple[list[str], str]:
+def brand_filters(kit: dict, frame: str, ass_name: str, fonts: Path,
+                  wide: bool = False) -> tuple[list[str], str]:
     """Extra ffmpeg inputs and the filter graph for the reframed, captioned and
-    logo-stamped picture (output label [v])."""
-    W, H = config.VERTICAL_W, config.VERTICAL_H
+    logo-stamped picture (output label [v]). Wide highlights have no logo."""
+    W, H = (config.WIDE_W, config.WIDE_H) if wide else (config.VERTICAL_W, config.VERTICAL_H)
     fdir = fonts.as_posix().replace(":", "\\:")
     graph = (f"[0:v]{frame},scale={W}:{H}:flags=lanczos,setsar=1,"
              f"ass={ass_name}:fontsdir='{fdir}'")
-    logo = brandkit.logo_path(kit["logo_file"]) if kit["logo_on"] else None
+    logo = brandkit.logo_path(kit["logo_file"]) if kit["logo_on"] and not wide else None
     if not logo:
         return [], graph + "[v]"
     lw = int(W * kit["logo_width"] / 100) // 2 * 2
@@ -190,14 +207,29 @@ def _crop_filter(src_w: int, src_h: int) -> str:
 
 
 def clip_filename(video: Video, clip: dict) -> str:
-    return f"{video.date}_{slugify(video.title, 30)}_{clip['n']:02d}_{slugify(clip.get('hook_title', 'clip'), 40)}.mp4"
+    n = f"highlight-{clip['n']:02d}" if clip.get("kind") == "highlight" else f"{clip['n']:02d}"
+    return f"{video.date}_{slugify(video.title, 30)}_{n}_{slugify(clip.get('hook_title', 'clip'), 40)}.mp4"
+
+
+def _fit_wide(src_w: int, src_h: int) -> str:
+    """Fill a 16:9 frame: crop a little off a source that isn't 16:9 rather than add bars."""
+    target = config.WIDE_W / config.WIDE_H
+    if abs(src_w / src_h - target) < 0.01:
+        return "null"
+    if src_w / src_h > target:
+        cw = int(src_h * target) // 2 * 2
+        return f"crop={cw}:{src_h}:{(src_w - cw) // 2}:0"
+    ch = int(src_w / target) // 2 * 2
+    return f"crop={src_w}:{ch}:0:{(src_h - ch) // 2}"
 
 
 def render_clip(video: Video, clip: dict, total: int | None = None) -> Path:
     """Render one clip into media/<video>/clips/ and return its path.
 
-    `clip` needs start, end, n, hook_title and words (the words inside the clip).
+    `clip` needs start, end, n, hook_title and words (the words inside the clip). A clip
+    with kind "highlight" is rendered wide (16:9) instead of vertical.
     """
+    wide = clip.get("kind") == "highlight"
     out_dir = video.workdir / "clips"
     out_dir.mkdir(parents=True, exist_ok=True)
     src_w, src_h = probe_video_size(Path(video.path))
@@ -205,13 +237,15 @@ def render_clip(video: Video, clip: dict, total: int | None = None) -> Path:
     ass_name = f"{Path(name).stem}.ass"
     kit = brandkit.load()
     write_ass(out_dir / ass_name, clip["words"], clip["start"], clip["end"],
-              clip.get("hook_title", ""), clip.get("emphasis_words") or [], kit)
+              clip.get("hook_title", ""), clip.get("emphasis_words") or [], kit, wide=wide)
     duration = clip["end"] - clip["start"]
     of = f" of {total}" if total else ""
-    print(f"  Rendering clip {clip['n']}{of} ({duration:.0f}s): {clip.get('hook_title', '')}")
-    frame = _crop_filter(src_w, src_h)
+    what = "highlight" if wide else "clip"
+    length = f"{duration / 60:.1f} min" if wide else f"{duration:.0f}s"
+    print(f"  Rendering {what} {clip['n']}{of} ({length}): {clip.get('hook_title', '')}")
+    frame = _fit_wide(src_w, src_h) if wide else _crop_filter(src_w, src_h)
     crop_w = int(src_h * config.VERTICAL_W / config.VERTICAL_H) // 2 * 2
-    if config.FACE_TRACK and src_w > crop_w:
+    if not wide and config.FACE_TRACK and src_w > crop_w:
         track = track_speaker(str(Path(video.path).resolve()), clip["start"], duration, src_w, src_h, crop_w)
         if track:
             cmd_name = f"{Path(name).stem}.cmd"
@@ -219,9 +253,11 @@ def render_clip(video: Video, clip: dict, total: int | None = None) -> Path:
             frame = f"sendcmd=f={cmd_name},crop={crop_w}:{src_h}:{track[0][1]}:0"
         else:
             print("    No face found to follow; using a centre crop.")
-    extra, graph = brand_filters(kit, frame, ass_name, brandkit.render_font_dir())
-    # Run inside the clips folder so the subtitle path needs no escaping.
-    run([
+    extra, graph = brand_filters(kit, frame, ass_name, brandkit.render_font_dir(), wide=wide)
+    # Run inside the clips folder so the subtitle path needs no escaping. A long wide
+    # highlight reports its progress as it goes.
+    go = (lambda cmd, cwd: run_ffmpeg(cmd, duration, cwd=cwd)) if wide else (lambda cmd, cwd: run(cmd, cwd=cwd))
+    go([
         "ffmpeg", "-y", "-v", "error",
         "-ss", f"{clip['start']:.2f}", "-t", f"{duration:.2f}", "-i", str(Path(video.path).resolve()),
         *extra,
@@ -230,7 +266,7 @@ def render_clip(video: Video, clip: dict, total: int | None = None) -> Path:
         "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
         "-movflags", "+faststart",
         name,
-    ], cwd=out_dir)
+    ], out_dir)
     clip["file"] = name
     return out_dir / name
 

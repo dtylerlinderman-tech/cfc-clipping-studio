@@ -62,7 +62,7 @@ const STATUS = {
 };
 const ACTIVE = new Set(["queued", "downloading", "transcribing", "selecting", "waiting", "cutting", "rendering"]);
 function statusLabel(v) {
-  if (v.status === "selecting") return v.mode === "sermon" ? "Finding the sermon" : "Choosing clips";
+  if (v.status === "selecting") return v.mode === "sermon" ? "Finding the sermon" : v.mode === "highlights" ? "Choosing highlights" : "Choosing clips";
   return STATUS[v.status] || v.status;
 }
 function pillClass(s) { return s === "ready" ? "ready" : s === "failed" ? "failed" : s === "waiting" ? "waiting" : ""; }
@@ -287,7 +287,7 @@ function showHome() {
         <button class="mode on" data-mode="clip"><h3>Clip this</h3><p>The 3–5 strongest 30–90 second moments as vertical clips for Reels and Shorts.</p></button>
         <button class="mode" data-mode="sermon"><h3>Full sermon</h3><p>Cut just the sermon out of the full livestream, to post on YouTube as its own video.</p></button>
         <div class="mode soon"><span class="tag">Coming soon</span><h3>Just add captions</h3><p>Keep every word, trim it yourself, and add captions.</p></div>
-        <div class="mode soon"><span class="tag">Coming soon</span><h3>Mine for highlights</h3><p>The 3 strongest 3–10 minute passages as wide videos.</p></div>
+        <button class="mode" data-mode="highlights"><h3>Mine for highlights</h3><p>Up to 2 of the strongest 4–8 minute passages as wide videos for YouTube and Facebook.</p></button>
       </div>
       <div class="row">
         <button class="primary big" id="go">Make clips</button>
@@ -308,7 +308,7 @@ function showHome() {
   $$(".mode[data-mode]").forEach(b => b.onclick = () => {
     mode = b.dataset.mode;
     $$(".mode[data-mode]").forEach(x => x.classList.toggle("on", x === b));
-    $("#go").textContent = mode === "sermon" ? "Find the sermon" : "Make clips";
+    $("#go").textContent = mode === "sermon" ? "Find the sermon" : mode === "highlights" ? "Find highlights" : "Make clips";
   });
   const drop = $("#drop"), input = $("#file");
   const pick = f => { file = f; drop.innerHTML = `<strong>${esc(f.name)}</strong><br><span class="small">${(f.size / 1e6).toFixed(0)} MB · click to choose a different file</span>`; };
@@ -377,7 +377,8 @@ async function showLibrary() {
     }
     lib.innerHTML = videos.map(v => {
       const active = ACTIVE.has(v.status);
-      const counts = v.clip_count ? `${v.clip_count} clips · ${v.approved_count} approved` : "";
+      const counts = [v.clip_count ? `${v.clip_count} clips` : "", v.highlight_count ? `${v.highlight_count} highlight${v.highlight_count > 1 ? "s" : ""}` : "",
+        (v.clip_count || v.highlight_count) ? `${v.approved_count} approved` : ""].filter(Boolean).join(" · ");
       const sermon = v.sermon ? "Full sermon cut" : "";
       return `
       <div class="card lib-item" data-id="${v.id}">
@@ -399,6 +400,7 @@ async function showLibrary() {
           ${active ? "" : `<select data-rerun title="Run again">
               <option value="">Run again…</option>
               <option value="clip">Find new clips</option>
+              <option value="highlights">Find new highlights</option>
               <option value="sermon">Find the full sermon</option>
             </select>`}
           <button class="danger" data-del ${active && !["queued", "waiting"].includes(v.status) ? "disabled" : ""}>Delete</button>
@@ -408,7 +410,9 @@ async function showLibrary() {
     $$("[data-rerun]", lib).forEach(sel => sel.onchange = async () => {
       const id = sel.closest("[data-id]").dataset.id, mode = sel.value;
       if (!mode) return;
-      const what = mode === "clip" ? "ask Claude for new clips, replacing this video's current clips and review choices" : "find and cut the full sermon again";
+      const what = mode === "clip" ? "ask Claude for new clips, replacing this video's current clips and review choices"
+        : mode === "highlights" ? "ask Claude for new highlights, replacing this video's current highlights and review choices"
+        : "find and cut the full sermon again";
       if (!confirm(`This will ${what}. Continue?`)) { sel.value = ""; return; }
       try { await api(`/api/videos/${id}/rerun`, { method: "POST", json: { mode, reselect: true } }); draw(); }
       catch (e) { toast(e.message, true); sel.value = ""; }
@@ -442,8 +446,9 @@ async function showVideo(id) {
     <div id="ask"></div>
     <div id="series"></div>
     <div id="sermon"></div>
-    <div id="clips"></div>`;
-  const state = { askKey: null, clipCards: new Map(), sermonCard: null };
+    <div id="clips"></div>
+    <div id="highlights"></div>`;
+  const state = { askKey: null, clipCards: new Map(), hlCards: new Map(), sermonCard: null };
   const draw = v => {
     $("#vtitle").textContent = v.title || v.source;
     $("#vmeta").innerHTML = [
@@ -451,7 +456,8 @@ async function showVideo(id) {
       /^https?:/.test(v.source) ? `<a href="${esc(v.source)}" target="_blank" rel="noopener">Original video</a>` : null,
     ].filter(Boolean).join(" · ");
     // Show what this video was last run for first.
-    const order = v.mode === "sermon" ? ["sermon", "clips"] : ["clips", "sermon"];
+    const order = v.mode === "sermon" ? ["sermon", "highlights", "clips"]
+      : v.mode === "highlights" ? ["highlights", "clips", "sermon"] : ["clips", "highlights", "sermon"];
     // Only move the sections when the order changes: moving one takes the cursor out of
     // any box inside it, which made typing on the covers and thumbnail impossible.
     const now = [...view.children].map(x => x.id).filter(x => order.includes(x));
@@ -715,7 +721,8 @@ class SeriesPicker {
 function stepsFor(v) {
   const list = v.mode === "sermon"
     ? [["downloading", "Download"], ["transcribing", "Transcribe"], ["selecting", "Find the sermon"], ["rendering", "Render"]]
-    : [["downloading", "Download"], ["transcribing", "Transcribe"], ["selecting", "Choose clips"], ["cutting", "Clean up cuts"], ["rendering", "Render"]];
+    : [["downloading", "Download"], ["transcribing", "Transcribe"], ["selecting", v.mode === "highlights" ? "Choose highlights" : "Choose clips"],
+       ["cutting", "Clean up cuts"], ["rendering", "Render"]];
   const cur = v.status === "waiting" ? "selecting" : v.status;
   const idx = list.findIndex(([k]) => k === cur);
   return `<ol class="steps">${list.map(([k, label], i) =>
@@ -760,7 +767,8 @@ function drawAsk(v, state) {
   if (state.askKey === key) return; // keep what the volunteer typed
   state.askKey = key;
   const first = v.ask.first;
-  const what = v.mode === "sermon" ? "where the sermon starts and ends" : "which moments to clip";
+  const what = v.mode === "sermon" ? "where the sermon starts and ends"
+    : v.mode === "highlights" ? "which passages make the best highlights" : "which moments to clip";
   el.innerHTML = `<div class="card ask">
     <h2>${first ? `Your turn: ask Claude ${what}` : "Claude needs to fix a few things"}</h2>
     <ol>
@@ -803,26 +811,32 @@ function drawAsk(v, state) {
 
 // ---------- clips ----------
 function drawClips(v, state) {
-  const el = $("#clips");
-  if (!v.clips.length) { el.innerHTML = ""; state.clipCards.clear(); return; }
+  drawClipList($("#clips"), v, v.clips.filter(c => c.kind !== "highlight"), state.clipCards, false);
+  drawClipList($("#highlights"), v, v.clips.filter(c => c.kind === "highlight"), state.hlCards, true);
+}
+
+function drawClipList(el, v, clips, cards, wide) {
+  const noun = wide ? "highlights" : "clips";
+  if (!clips.length) { el.innerHTML = ""; cards.clear(); return; }
   if (!$(".section-head", el)) {
-    el.innerHTML = `<div class="section-head"><h2>Clips</h2><span class="muted small" id="clip-sum"></span><span class="spacer"></span>
-      <button id="rerender-all" title="Render every clip that isn't rejected again, with the current brand kit">Re-render all clips</button></div><div class="stack" id="clip-list"></div>`;
-    $("#rerender-all").onclick = async () => {
-      if (!confirm("Render every clip that isn't rejected again, with the current brand kit? Trims, titles and approvals are kept.")) return;
-      try { const r = await api(`/api/videos/${v.id}/rerender`, { method: "POST" }); toast(`${r.queued} clips queued to re-render.`); }
+    el.innerHTML = `<div class="section-head"><h2>${wide ? "Highlights" : "Clips"}</h2><span class="muted small" data-sum></span><span class="spacer"></span>
+      <button data-rerender-all title="Render every one that isn't rejected again, with the current brand kit">Re-render all ${noun}</button></div><div class="stack" data-list></div>`;
+    $("[data-rerender-all]", el).onclick = async () => {
+      if (!confirm(`Render every clip and highlight that isn't rejected again, with the current brand kit? Trims, titles and approvals are kept.`)) return;
+      try { const r = await api(`/api/videos/${v.id}/rerender`, { method: "POST" }); toast(`${r.queued} queued to re-render.`); }
       catch (e) { toast(e.message, true); }
     };
   }
-  const approved = v.clips.filter(c => c.status === "approved").length;
-  const rejected = v.clips.filter(c => c.status === "rejected").length;
-  $("#clip-sum").textContent = `${v.clips.length} clips · ${approved} approved · ${rejected} rejected · Trim, retitle, then approve the ones to post.`;
-  const list = $("#clip-list");
-  const ids = new Set(v.clips.map(c => c.id));
-  for (const [cid, card] of state.clipCards) if (!ids.has(cid)) { card.el.remove(); state.clipCards.delete(cid); }
-  v.clips.forEach(c => {
-    let card = state.clipCards.get(c.id);
-    if (!card) { card = new ClipCard(v, c); state.clipCards.set(c.id, card); }
+  const approved = clips.filter(c => c.status === "approved").length;
+  const rejected = clips.filter(c => c.status === "rejected").length;
+  $("[data-sum]", el).textContent = `${clips.length} ${clips.length === 1 ? noun.slice(0, -1) : noun} · ${approved} approved · ${rejected} rejected · `
+    + (wide ? "Wide videos for YouTube and Facebook. Trim, retitle, then approve the ones to post." : "Trim, retitle, then approve the ones to post.");
+  const list = $("[data-list]", el);
+  const ids = new Set(clips.map(c => c.id));
+  for (const [cid, card] of cards) if (!ids.has(cid)) { card.el.remove(); cards.delete(cid); }
+  clips.forEach(c => {
+    let card = cards.get(c.id);
+    if (!card) { card = new ClipCard(v, c); cards.set(c.id, card); }
     list.appendChild(card.el); // keeps order
     card.update(v, c);
   });
@@ -831,8 +845,9 @@ function drawClips(v, state) {
 class ClipCard {
   constructor(v, c) {
     this.v = v; this.c = c; this.mode = "start"; this.words = null; this.dirty = {};
+    this.wide = c.kind === "highlight";
     const el = this.el = document.createElement("article");
-    el.className = "card clip";
+    el.className = "card clip" + (this.wide ? " wide" : "");
     el.innerHTML = `
       <div class="player"><video controls preload="metadata" playsinline></video><div class="overlay" hidden></div></div>
       <div>
@@ -841,7 +856,7 @@ class ClipCard {
           <span class="pill" data-score></span><span class="pill" data-state></span>
         </div>
         <div class="two">
-          <label class="field">Hook title<input type="text" data-hook maxlength="80"></label>
+          <label class="field">${this.wide ? "Title <span class=\"muted\">(shown at the start)</span>" : "Hook title"}<input type="text" data-hook maxlength="80"></label>
           <label class="field">Emphasis words <span class="muted">(comma separated)</span><input type="text" data-emph></label>
         </div>
         <p class="reason" data-reason></p>
@@ -868,7 +883,7 @@ class ClipCard {
         <div data-cover></div>
       </div>`;
     this.cover = new CoverEditor($("[data-cover]", el), {
-      title: "Cover", wide: false,
+      title: this.wide ? "YouTube thumbnail" : "Cover", wide: this.wide,
       save: body => api(`/api/clips/${this.c.id}/cover`, { method: "PATCH", json: body }).then(c => c.cover),
       frameTime: () => { const vd = $("video", el); return vd.getAttribute("src") ? this.c.start + vd.currentTime : null; },
     });
@@ -957,10 +972,11 @@ class ClipCard {
     $("[data-h=end]", track).style.left = pct(e);
     const len = e - s;
     const changed = this.a !== this.a0 || this.b !== this.b0;
-    const outside = len < INFO.clip_min || len > INFO.clip_max;
+    const [lo, hi] = this.wide ? [INFO.hl_min, INFO.hl_max] : [INFO.clip_min, INFO.clip_max];
+    const outside = len < lo || len > hi;
     $("[data-len]", this.el).innerHTML = `${fmt(s)}–${fmt(e)} · <strong>${fmt(len)}</strong>`
       + (changed ? ` <span class="dirty-note">(not saved)</span>` : "")
-      + (outside ? ` <span class="muted">Reels and Shorts work best at ${INFO.clip_min}–${INFO.clip_max} s.</span>` : "");
+      + (outside ? ` <span class="muted">${this.wide ? `Highlights work best at ${lo / 60}–${hi / 60} minutes.` : `Reels and Shorts work best at ${lo}–${hi} s.`}</span>` : "");
     if (changed) this.dirty.range = true; else delete this.dirty.range;
     this.refreshButtons();
     if (scroll) {
@@ -1038,7 +1054,7 @@ class ClipCard {
       const c = await api(`/api/clips/${this.c.id}`, { method: "PATCH", json: body });
       this.dirty = {};
       this.update(this.v, c, true);
-      this.msg(body.start !== undefined ? "Saved. Re-rendering the clip; this takes about a minute." : "Saved.");
+      this.msg(body.start !== undefined ? (this.wide ? "Saved. Re-rendering the highlight; this takes a few minutes." : "Saved. Re-rendering the clip; this takes about a minute.") : "Saved.");
     } catch (e) {
       this.msg(e.message, true);
       this.refreshButtons();
@@ -1060,7 +1076,7 @@ class ClipCard {
     m.innerHTML = `<div class="box">
       <div class="row" style="margin-bottom:.6rem"><strong>Preview: ${fmt(s)}–${fmt(e)} of the original video</strong><span class="spacer"></span><button data-close>Close</button></div>
       <video controls autoplay src="${mediaUrl(this.v.folder, "", this.v.source_file, 0)}#t=${s.toFixed(2)},${e.toFixed(2)}"></video>
-      <p class="small muted">Shown uncropped and without captions. Save to make the vertical clip.</p></div>`;
+      <p class="small muted">Shown ${this.wide ? "" : "uncropped and "}without captions. Save to make the ${this.wide ? "highlight" : "vertical clip"}.</p></div>`;
     const close = () => { $("video", m).pause(); m.remove(); };
     m.onclick = ev => { if (ev.target === m || ev.target.matches("[data-close]")) close(); };
     document.body.appendChild(m);
@@ -1073,7 +1089,7 @@ class ClipCard {
     const el = this.el;
     el.classList.toggle("approved", c.status === "approved");
     el.classList.toggle("rejected", c.status === "rejected");
-    $(".num", el).textContent = `Clip ${c.n}`;
+    $(".num", el).textContent = `${this.wide ? "Highlight" : "Clip"} ${c.n}`;
     $("[data-time]", el).textContent = `${fmt(c.start)}–${fmt(c.end)} in the video · ${fmt(c.end - c.start)}`;
     $("[data-score]", el).textContent = c.score ? `Score ${c.score}/10` : "";
     $("[data-score]", el).hidden = !c.score;
@@ -1094,7 +1110,7 @@ class ClipCard {
       ov.hidden = false;
       ov.innerHTML = c.render === "failed"
         ? `<strong>Render failed</strong><span class="small">${esc(c.error || "")}</span><button data-rr>Try again</button>`
-        : `<strong>${c.render === "rendering" ? "Rendering…" : "Waiting to render"}</strong><span class="small">About a minute per clip</span>`;
+        : `<strong>${c.render === "rendering" ? "Rendering…" : "Waiting to render"}</strong><span class="small">${this.wide ? "A few minutes each" : "About a minute per clip"}</span>`;
       $("[data-rr]", ov)?.addEventListener("click", async () => {
         try { this.update(v, await api(`/api/clips/${c.id}/render`, { method: "POST" })); } catch (e) { toast(e.message, true); }
       });

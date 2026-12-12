@@ -16,8 +16,9 @@ from . import ai, brand, config, db, ideas, jobs
 from .util import fmt_time, read_json, slugify
 
 WEB_DIR = config.ROOT / "web"
-MODES = {"clip", "sermon"}  # "captions" and "highlights" come in Phase 4
-TRIM_MIN, TRIM_MAX = 5.0, 180.0
+MODES = {"clip", "sermon", "highlights"}  # "captions" comes later in Phase 4
+TRIM_MIN, TRIM_MAX = 5.0, 180.0           # short clips
+HL_TRIM_MIN, HL_TRIM_MAX = 60.0, 720.0    # highlights
 WINDOW = 45.0  # seconds of transcript shown either side of a clip for trimming
 
 
@@ -82,7 +83,9 @@ def _window(transcript: dict, start: float, end: float) -> dict:
 @app.get("/api/info")
 def info() -> dict:
     return {"ai_mode": ai.mode(), "model": config.CLAUDE_MODEL, "media_dir": str(config.MEDIA_DIR),
-            "clip_min": config.CLIP_MIN_SECONDS, "clip_max": config.CLIP_MAX_SECONDS}
+            "clip_min": config.CLIP_MIN_SECONDS, "clip_max": config.CLIP_MAX_SECONDS,
+            "hl_min": config.HIGHLIGHT_MIN_SECONDS, "hl_max": config.HIGHLIGHT_MAX_SECONDS,
+            "hl_count": config.HIGHLIGHT_COUNT}
 
 
 # --- videos ----------------------------------------------------------------------
@@ -404,7 +407,8 @@ def clip_words(cid: int) -> dict:
     c = _clip_or_404(cid)
     v = _video_or_404(c["video_id"])
     t = _transcript(v)
-    return _window(t, max(0.0, c["start"] - WINDOW), min(v["duration"] or 1e9, c["end"] + WINDOW))
+    pad = 120.0 if c.get("kind") == "highlight" else WINDOW
+    return _window(t, max(0.0, c["start"] - pad), min(v["duration"] or 1e9, c["end"] + pad))
 
 
 @app.patch("/api/clips/{cid}")
@@ -435,9 +439,14 @@ def edit_clip(cid: int, body: ClipEdit) -> dict:
         if span is None:
             raise HTTPException(400, "There are no words between those points.")
         start, end = pad_into_silence(t["words"], *span)
-        if end - start < TRIM_MIN:
+        if c.get("kind") == "highlight":
+            if end - start < HL_TRIM_MIN:
+                raise HTTPException(400, f"A highlight must be at least {HL_TRIM_MIN / 60:.0f} minute.")
+            if end - start > HL_TRIM_MAX:
+                raise HTTPException(400, f"A highlight can be at most {HL_TRIM_MAX / 60:.0f} minutes.")
+        elif end - start < TRIM_MIN:
             raise HTTPException(400, f"A clip must be at least {TRIM_MIN:.0f} seconds.")
-        if end - start > TRIM_MAX:
+        elif end - start > TRIM_MAX:
             raise HTTPException(400, f"A clip can be at most {TRIM_MAX:.0f} seconds.")
         hits = music_overlap(start, end, t["music"])
         if hits:

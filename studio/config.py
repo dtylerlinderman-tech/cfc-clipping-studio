@@ -28,8 +28,15 @@ AI_MODE = os.getenv("AI_MODE", "auto").strip().lower()
 CLIP_MIN_SECONDS = 30
 CLIP_MAX_SECONDS = 90
 
+# "Mine for highlights" limits: at most this many wide passages, each this long.
+HIGHLIGHT_MIN_SECONDS = 240
+HIGHLIGHT_MAX_SECONDS = 480
+HIGHLIGHT_COUNT = 2
+
 # Follow the speaker's face when cropping to 9:16 (off: always crop the centre).
 FACE_TRACK = os.getenv("FACE_TRACK", "on").strip().lower() not in ("off", "0", "false", "no")
 
 # Output size for vertical clips.
 VERTICAL_W, VERTICAL_H = 1080, 1920
+# Output size for wide highlights (YouTube and Facebook).
+WIDE_W, WIDE_H = 1920, 1080

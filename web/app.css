@@ -138,6 +138,8 @@ details.log pre, pre.prompt {
 .section-head { display: flex; align-items: baseline; gap: 1rem; margin: 1.6rem 0 .8rem; }
 .clip { display: grid; grid-template-columns: 250px 1fr; gap: 1.4rem; }
 .clip.rejected { opacity: .6; }
+.clip.wide { grid-template-columns: 1fr; }
+.clip.wide .player { width: 100%; max-width: 760px; aspect-ratio: 16 / 9; }
 .clip.approved { border-color: var(--green); box-shadow: 0 0 0 1px var(--green); }
 .player { position: relative; width: 250px; aspect-ratio: 9 / 16; background: #0b1416; border-radius: 8px; overflow: hidden; align-self: start; }
 .player video { width: 100%; height: 100%; display: block; background: #000; }
