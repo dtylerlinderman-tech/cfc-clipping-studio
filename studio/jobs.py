@@ -30,6 +30,13 @@ ACTIVE = {"queued", "downloading", "transcribing", "selecting", "waiting", "cutt
 
 _pipeline_q: "queue.Queue[int]" = queue.Queue()
 _render_q: "queue.Queue[tuple[str, int]]" = queue.Queue()
+# Covers and thumbnails waiting in _render_q. Saving again while one waits doesn't queue a
+# second make: the one waiting reads the newest settings when its turn comes.
+_waiting: set[tuple[str, int]] = set()
+_waiting_lock = threading.Lock()
+# What the person chooses on a cover; a change to any of these while one is being made
+# means it must be made again.
+CHOICES = ("lines", "label", "at", "theme", "use_series")
 _local = threading.local()          # .video_id for the job this thread is on
 _replies: dict[int, "queue.Queue[str | None]"] = {}
 _started = False
@@ -249,7 +256,7 @@ def cover_settings(v: dict, c: dict) -> dict:
     """A clip's cover settings, with first guesses filled in for anything not set yet."""
     from .thumbnails import split_title
     base = {"lines": split_title(c.get("hook_title") or ""), "label": _default_label(v), "at": None,
-            "theme": "dark", "use_series": True, "state": None, "file": None, "version": 0, "error": None}
+            "theme": "dark", "use_series": False, "state": None, "file": None, "version": 0, "error": None}
     return {**base, **(c.get("cover") or {})}
 
 
@@ -263,7 +270,7 @@ def thumb_settings(v: dict) -> dict:
         if not v.get("series_id"):
             label = lead
     base = {"lines": split_title(title), "label": label, "at": None, "theme": "dark",
-            "use_series": True, "state": None, "file": None, "version": 0, "error": None}
+            "use_series": False, "state": None, "file": None, "version": 0, "error": None}
     return {**base, **(v.get("thumb") or {})}
 
 
@@ -284,10 +291,31 @@ def _make_cover(cid: int) -> None:
                    video.workdir / "thumbnails" / name, at=cov["at"], theme=cov["theme"],
                    series_art=art if cov["use_series"] else None)
     except Exception as e:
-        db.update_clip(cid, cover={**cov, "state": "failed", "error": _cover_error(e)})
         print(f"  Cover for clip {c['n']} failed: {e}")
+        _finish_cover(cid, cov, {"state": "failed", "error": _cover_error(e)})
         return
-    db.update_clip(cid, cover={**cov, "state": "ready", "file": name, "version": cov["version"] + 1, "error": None})
+    _finish_cover(cid, cov, {"state": "ready", "file": name, "error": None})
+
+
+def _finished(used: dict, now: dict, result: dict) -> dict:
+    """Settings to save after making a cover with `used`, when `now` is what is saved now.
+
+    If the person changed something while it was being made, their change is kept and
+    the cover stays queued (it is made again with the change); the new image still shows.
+    """
+    changed = any(now.get(k) != used.get(k) for k in CHOICES)
+    out = {**now}
+    if "file" in result:
+        out.update(file=result["file"], version=now.get("version", 0) + 1)
+    if not changed:
+        out.update(result)
+    return out
+
+
+def _finish_cover(cid: int, used: dict, result: dict) -> None:
+    c = db.get_clip(cid)
+    if c:
+        db.update_clip(cid, cover=_finished(used, cover_settings(db.get_video(c["video_id"]), c), result))
 
 
 def _make_thumb(vid: int) -> None:
@@ -307,10 +335,12 @@ def _make_thumb(vid: int) -> None:
                          video.workdir / "thumbnails" / name, start=s["start"], end=s["end"], at=th["at"],
                          theme=th["theme"], series_art=art if th["use_series"] else None)
     except Exception as e:
-        db.update_video(vid, thumb={**th, "state": "failed", "error": _cover_error(e)})
         print(f"  Sermon thumbnail failed: {e}")
+        db.update_video(vid, thumb=_finished(th, thumb_settings(db.get_video(vid)),
+                                             {"state": "failed", "error": _cover_error(e)}))
         return
-    db.update_video(vid, thumb={**th, "state": "ready", "file": name, "version": th["version"] + 1, "error": None})
+    db.update_video(vid, thumb=_finished(th, thumb_settings(db.get_video(vid)),
+                                         {"state": "ready", "file": name, "error": None}))
 
 
 def _cover_error(e: Exception) -> str:
@@ -420,6 +450,8 @@ def _render_task(kind: str, key: int) -> None:
 def _render_worker() -> None:
     while True:
         kind, key = _render_q.get()
+        with _waiting_lock:
+            _waiting.discard((kind, key))  # a save from now on queues it again
         vid = key if kind in ("sermon", "thumb") else (db.get_clip(key) or {}).get("video_id")
         if vid is None:
             continue
@@ -451,14 +483,22 @@ def enqueue_cover(cid: int) -> None:
     if c:
         v = db.get_video(c["video_id"])
         db.update_clip(cid, cover={**cover_settings(v, c), "state": "queued", "error": None})
-        _render_q.put(("cover", cid))
+        _put_once(("cover", cid))
 
 
 def enqueue_thumb(vid: int) -> None:
     v = db.get_video(vid)
     if v and v.get("sermon"):
         db.update_video(vid, thumb={**thumb_settings(v), "state": "queued", "error": None})
-        _render_q.put(("thumb", vid))
+        _put_once(("thumb", vid))
+
+
+def _put_once(task: tuple[str, int]) -> None:
+    with _waiting_lock:
+        if task in _waiting:
+            return
+        _waiting.add(task)
+    _render_q.put(task)
 
 
 def start() -> None:

@@ -22,6 +22,7 @@ class PickedMoment(BaseModel):
     start_sentence: int = Field(description="Number of the first sentence in the clip")
     end_sentence: int = Field(description="Number of the last sentence in the clip (inclusive)")
     hook_title: str = Field(description="Scroll-stopping title shown at the start, under 8 words")
+    cover_words: List[str] = Field(default_factory=list, description="2 other options for the words on the clip's cover image, 2 to 5 words each, different from the hook title")
     emphasis_words: List[str] = Field(description="2 to 6 words from the clip to show in the accent color")
     reason: str = Field(description="One line on why this moment works as a clip")
     score: int = Field(description="Strength as a stand-alone clip, 1 to 10")

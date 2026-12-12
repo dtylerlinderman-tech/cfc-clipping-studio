@@ -28,6 +28,7 @@ class SermonBounds(BaseModel):
     end_sentence: int = Field(description="Number of the last sentence of the sermon (inclusive)")
     title: str = Field(description="YouTube title for the sermon video, under 70 characters")
     description: str = Field(description="YouTube description: 2-3 sentences on the message, then the main scripture reference if one is read")
+    thumbnail_words: list[str] = Field(default_factory=list, description="4 different options for the big words on the YouTube thumbnail, 2 to 5 words each")
     reason: str = Field(description="One line on how the start and end were identified")
 
 
@@ -47,7 +48,12 @@ speakers ("let's welcome pastor...").
 End: the last sentence of the message, including the preacher's closing prayer for \
 the message if there is one. Leave out a response song, announcements, the \
 benediction given by someone else and the dismissal. Never include sentences marked \
-[MUSIC] at either end."""
+[MUSIC] at either end.
+
+Also suggest 4 options for the big words on the sermon's YouTube thumbnail. Each is 2 \
+to 5 words in sentence case: the sermon's big idea, a line the preacher repeats, or the \
+question the sermon answers, in words that make someone want to watch. Not the \
+scripture reference, and faithful to what is actually said."""
 
 
 def _problems(b: SermonBounds, sentences: list[dict]) -> list[str]:

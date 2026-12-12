@@ -254,3 +254,9 @@ details.log pre, pre.prompt {
   .top { gap: 1rem; padding: .7rem 1rem; }
   main { padding: 1rem; }
 }
+
+/* word ideas under a cover's "Words on it" box */
+.ideas { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: -4px 0 12px; }
+.ideas .idea { font-size: 13px; padding: 4px 10px; border-radius: 999px; background: #eef4f4;
+  border: 1px solid #cfe0e0; color: var(--navy, #013440); cursor: pointer; }
+.ideas .idea:hover { background: #AED2D3; border-color: #AED2D3; }

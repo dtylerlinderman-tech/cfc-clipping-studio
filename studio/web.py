@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import ai, brand, config, db, jobs
+from . import ai, brand, config, db, ideas, jobs
 from .util import fmt_time, read_json, slugify
 
 WEB_DIR = config.ROOT / "web"
@@ -147,9 +147,13 @@ def get_video(vid: int) -> dict:
         if meta.exists():
             v["source_file"] = Path(read_json(meta)["path"]).name
     v["series"] = db.get_series(v["series_id"]) if v.get("series_id") else None
+    workdir = config.MEDIA_DIR / (v["folder"] or "_none")
     for c in v["clips"]:
         c["cover"] = jobs.cover_settings(v, c)
+        c["cover"]["suggest"] = ideas.cover_ideas(c, workdir, c["cover"]["lines"])
     v["thumb"] = jobs.thumb_settings(v) if v.get("sermon") else None
+    if v["thumb"]:
+        v["thumb"]["suggest"] = ideas.thumb_ideas(v, v["clips"], workdir, v["thumb"]["lines"])
     return v
 
 
@@ -178,13 +182,13 @@ def _remake_series_art(vid: int) -> None:
             continue
         if not cov.get("label_set"):
             db.update_clip(c["id"], cover={**cov, "label": new_label})
-        if cov.get("use_series", True):
+        if cov.get("use_series", False):
             jobs.enqueue_cover(c["id"])
     th = v.get("thumb")
     if th and th.get("file"):
         if not th.get("label_set"):
             db.update_video(vid, thumb={**th, "label": jobs.thumb_settings({**v, "thumb": None})["label"]})
-        if th.get("use_series", True):
+        if th.get("use_series", False):
             jobs.enqueue_thumb(vid)
 
 

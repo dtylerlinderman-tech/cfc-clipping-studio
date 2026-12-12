@@ -191,7 +191,7 @@ def replace_clips(vid: int, clips: list[dict]) -> None:
         for clip in clips:
             fields = {"video_id": vid, **_encode({k: clip[k] for k in (
                 "n", "start", "end", "hook_title", "emphasis_words", "reason", "score",
-                "status", "render", "file", "version") if k in clip})}
+                "status", "render", "file", "version", "cover") if k in clip})}
             c.execute(f"INSERT INTO clips ({', '.join(f'"{k}"' for k in fields)}) VALUES ({', '.join('?' * len(fields))})",
                       list(fields.values()))
         c.execute("COMMIT")

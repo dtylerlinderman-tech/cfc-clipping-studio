@@ -82,36 +82,137 @@ def _grab(video: str, t: float):
     return Image.open(io.BytesIO(out)).convert("RGB")
 
 
-def best_frame(video: str, start: float, end: float, step: float = 2.0):
-    """The frame between start and end with the biggest, sharpest face.
+_cascades = {}
 
-    Returns (time, PIL image, face box (x, y, w, h) in full-size pixels) or None.
+
+def _cascade(name: str):
+    import cv2
+    if name not in _cascades:
+        _cascades[name] = cv2.CascadeClassifier(str(Path(cv2.data.haarcascades) / name))
+    return _cascades[name]
+
+
+def _size(video: str) -> tuple[int, int]:
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                          "stream=width,height", "-of", "csv=p=0", video], capture_output=True, text=True).stdout
+    w, h = (int(x) for x in out.strip().split(",")[:2])
+    return w, h
+
+
+def _frames(video: str, start: float, end: float, step: float):
+    """Full-size RGB frames between start and end, one at a time, with their times.
+
+    Long stretches (a whole sermon) read only the keyframes, which is about 3 times
+    faster; short ones (a clip, or around a paused frame) take one every `step` seconds.
+    The frames rated are the frames used, so the thumbnail never drifts to another moment.
+    """
+    import queue as _queue
+    import re
+    import threading
+    W, H = _size(video)
+    long = end - start > 120
+    cmd = ["ffmpeg", "-v", "info", "-nostats"]
+    if long:
+        cmd += ["-skip_frame", "nokey"]
+    cmd += ["-ss", f"{start:.2f}", "-i", video, "-t", f"{max(step, end - start):.2f}",
+            "-vf", ("showinfo" if long else f"fps=1/{step},showinfo"), "-fps_mode", "passthrough",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    times: "_queue.Queue[float]" = _queue.Queue()
+
+    def read_times():
+        for line in proc.stderr:
+            m = re.search(rb"pts_time:\s*([-\d.]+)", line)
+            if m:
+                times.put(float(m.group(1)))
+    threading.Thread(target=read_times, daemon=True).start()
+    size = W * H * 3
+    try:
+        k = 0
+        while True:
+            buf = proc.stdout.read(size)
+            if len(buf) < size:
+                break
+            try:
+                t = start + times.get(timeout=5)
+            except _queue.Empty:
+                t = start + k * step
+            yield t, np.frombuffer(buf, dtype=np.uint8).reshape(H, W, 3)
+            k += 1
+    finally:
+        proc.stdout.close()
+        proc.kill()
+        proc.wait()
+
+
+def _rate(g, face, eyes_roi=None) -> float:
+    """How good a thumbnail this frame makes, judged on the face: big, sharp, both eyes
+    open toward the camera (not reading notes), and with room around the head."""
+    import cv2
+    H, W = g.shape
+    x, y, fw, fh = face
+    roi = g[y:y + fh, x:x + fw]
+    sharp = min(cv2.Laplacian(roi, cv2.CV_64F).var(), 300) / 300
+    if eyes_roi is None:
+        eyes_roi = roi
+    eh, ew = eyes_roi.shape
+    # Open eyes toward the camera, in the upper half of the face (eyes looking down at
+    # notes mostly aren't found).
+    eyes = _cascade("haarcascade_eye.xml").detectMultiScale(
+        eyes_roi[int(eh * 0.15): int(eh * 0.55)], 1.08, 5, minSize=(max(8, ew // 8),) * 2, maxSize=(ew // 3,) * 2)
+    look = (0.3, 0.7, 1.0)[min(len(eyes), 2)]
+    room = 1.0
+    if x < fw * 1.2 or x + fw > W - fw * 1.2:  # too near the side: arms get cut off
+        room *= 0.6
+    if y < fh * 0.4:                            # head touching the top
+        room *= 0.6
+    return (fw * fh) * (0.25 + 0.75 * sharp) * look * room
+
+
+def candidate_frames(video: str, start: float, end: float, step: float, keep: int = 3):
+    """The `keep` best frames between start and end, at least a few seconds apart.
+
+    Returns [(score, time, PIL image, face box (x, y, w, h) at full size)], best first.
     """
     import cv2
-    det = cv2.CascadeClassifier(str(Path(cv2.data.haarcascades) / "haarcascade_frontalface_alt2.xml"))
+    from PIL import Image
+    det = _cascade("haarcascade_frontalface_alt2.xml")
     w, h = 960, 540
-    dur = max(step, end - start)
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{start:.2f}", "-i", video, "-t", f"{dur:.2f}",
-                          "-vf", f"fps=1/{step},scale={w}:{h}", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
-                         capture_output=True, check=True).stdout
-    n = len(raw) // (w * h)
-    frames = np.frombuffer(raw[: n * w * h], dtype=np.uint8).reshape(n, h, w)
-    best = None
-    for k, g in enumerate(frames):
+    found = []  # (score, time, frame, face at 960x540), only the best few kept in memory
+    gap = max(3.0, step * 2)
+    for t, rgb in _frames(video, start, end, step):
+        g = cv2.resize(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), (w, h), interpolation=cv2.INTER_AREA)
         faces = det.detectMultiScale(g, 1.1, 6, minSize=(36, 36))
         if len(faces) == 0:
             continue
-        x, y, fw, fh = max(faces, key=lambda f: f[2] * f[3])
-        sharp = cv2.Laplacian(g[y:y + fh, x:x + fw], cv2.CV_64F).var()
-        score = fw * fh * min(sharp, 300)
-        if best is None or score > best[0]:
-            best = (score, start + k * step, (x, y, fw, fh))
-    if best is None:
+        face = tuple(int(v) for v in max(faces, key=lambda f: f[2] * f[3]))
+        s_ = rgb.shape[1] / w
+        fx, fy, fw_, fh_ = (int(v * s_) for v in face)
+        full = cv2.cvtColor(rgb[fy:fy + fh_, fx:fx + fw_], cv2.COLOR_RGB2GRAY)
+        score = _rate(g, face, cv2.equalizeHist(full))
+        near = [f for f in found if abs(f[1] - t) < gap]
+        if near and all(score <= f[0] for f in near):
+            continue
+        found = [f for f in found if abs(f[1] - t) >= gap] + [(score, t, rgb, face)]
+        found.sort(key=lambda f: -f[0])
+        del found[keep:]
+    out = []
+    for score, t, rgb, face in found:
+        s = rgb.shape[1] / w
+        out.append((score, t, Image.fromarray(rgb), tuple(int(v * s) for v in face)))
+    return out
+
+
+def best_frame(video: str, start: float, end: float, step: float = 2.0):
+    """The frame between start and end that makes the best thumbnail.
+
+    Returns (time, PIL image, face box (x, y, w, h) in full-size pixels) or None.
+    """
+    found = candidate_frames(video, start, end, step, keep=1)
+    if not found:
         return None
-    _, t, (x, y, fw, fh) = best
-    img = _grab(video, t)
-    s = img.width / w
-    return t, img, (int(x * s), int(y * s), int(fw * s), int(fh * s))
+    _, t, img, face = found[0]
+    return t, img, face
 
 
 # --- cutting the speaker out ----------------------------------------------------------
@@ -119,7 +220,7 @@ def best_frame(video: str, start: float, end: float, step: float = 2.0):
 _session = None
 
 
-def cutout(img, face):
+def cutout(img, face, with_junk: bool = False):
     """The speaker from the waist up, background removed (RGBA, cropped tight)."""
     global _session
     from PIL import Image, ImageFilter
@@ -129,17 +230,14 @@ def cutout(img, face):
         _session = new_session("u2net_human_seg")
     fx, fy, fw, fh = face
     cx, cy = fx + fw / 2, fy + fh / 2
-    # Head to waist: a little above the hair down to about 3 face-heights below the face.
-    box = (int(max(0, cx - fh * 7.0)), int(max(0, fy - fh * 1.1)),
-           int(min(img.width, cx + fh * 7.0)), int(min(img.height, cy + fh * 2.7)))
+    # Head to waist: a little above the hair down to about 3 face-heights below the face,
+    # and out to where gesturing hands reach.
+    box = (int(max(0, cx - fh * 4.5)), int(max(0, fy - fh * 1.1)),
+           int(min(img.width, cx + fh * 4.5)), int(min(img.height, cy + fh * 2.7)))
     part = img.crop(box)
     cut = remove(part, session=_session, post_process_mask=True)
     alpha = np.array(cut.getchannel("A"))
-    # Keep only the person (the biggest piece), dropping stands, guitars and specks.
-    n, labels, stats, _ = cv2.connectedComponentsWithStats((alpha > 128).astype(np.uint8), 8)
-    if n > 1:
-        keep = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-        alpha = np.where(labels == keep, alpha, 0).astype(np.uint8)
+    alpha, junk = _only_the_speaker(alpha, (cx - box[0], cy - box[1]), fh)
     # Fill holes inside the person (gaps the model left in a sleeve or a hand).
     solid = (alpha > 128).astype(np.uint8)
     flood = solid.copy()
@@ -165,7 +263,37 @@ def cutout(img, face):
     cut.putalpha(Image.fromarray(alpha))
     ys, xs = np.nonzero(alpha > 20)
     cut = cut.crop((xs.min(), ys.min(), xs.max() + 1, alpha.shape[0]))
-    return cut, (cx - box[0] - xs.min()) / cut.width  # image, face centre as a fraction of width
+    face_frac = (cx - box[0] - xs.min()) / cut.width  # face centre as a fraction of width
+    return (cut, face_frac, junk) if with_junk else (cut, face_frac)
+
+
+def _only_the_speaker(alpha, face_c, fh: float):
+    """Keep the speaker and drop things the model took for part of them: a guitar on a
+    stand, a music stand, someone behind. Thin joins (a guitar neck touching a sleeve) are
+    cut, the piece with the face is kept, and its own edges are put back.
+
+    Returns (alpha, junk): junk is the share of the model's cut-out that was dropped.
+    """
+    import cv2
+    solid = (alpha > 128).astype(np.uint8)
+    total = int(solid.sum()) or 1
+    k = max(3, int(fh * 0.22)) | 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    core = cv2.morphologyEx(solid, cv2.MORPH_OPEN, kernel)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(core, 8)
+    if n <= 1:
+        return alpha, 0.0
+    fx = int(min(max(face_c[0], 0), alpha.shape[1] - 1))
+    fy = int(min(max(face_c[1], 0), alpha.shape[0] - 1))
+    keep = labels[fy, fx] or 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    body = (labels == keep).astype(np.uint8)
+    # Put back the edges the opening shaved off (fingers, hair), but only next to the body.
+    body = cv2.dilate(body, kernel, iterations=1) & solid
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(body, 8)
+    if n > 1:
+        body = (labels == 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))).astype(np.uint8)
+    junk = 1 - float(body.sum()) / total
+    return np.where(body > 0, alpha, 0).astype(np.uint8), junk
 
 
 def _place_person(canvas, person, height: int, center_x: int, bottom: int, face_frac: float) -> None:
@@ -207,16 +335,22 @@ def _background(size, theme: dict):
 
 
 def _series_background(path: Path, size, wash: list[tuple[float, int]], axis: str):
-    """The sermon series artwork, filling the frame, with a navy wash where the title goes."""
-    from PIL import Image, ImageOps
+    """The sermon series artwork, filling the frame, blurred and washed navy where the title
+    goes, so lettering in the artwork doesn't fight the title."""
+    from PIL import Image, ImageFilter, ImageOps
     W, H = size
-    art = ImageOps.fit(Image.open(path).convert("RGB"), size, Image.LANCZOS).convert("RGBA")
+    art = ImageOps.fit(Image.open(path).convert("RGB"), size, Image.LANCZOS)
     length = W if axis == "x" else H
     xs, alphas = zip(*wash)
-    a = np.interp(np.linspace(0, 1, length), xs, alphas).astype(np.uint8)
-    alpha = np.tile(a, (H, 1)) if axis == "x" else np.tile(a[:, None], (1, W))
+    a = np.interp(np.linspace(0, 1, length), xs, alphas)
+    ramp = np.tile(a, (H, 1)) if axis == "x" else np.tile(a[:, None], (1, W))
+    # Blur follows the wash: full blur under the title, none at the far side.
+    soft = art.filter(ImageFilter.GaussianBlur(max(W, H) / 45))
+    k = np.clip((ramp - min(alphas)) / max(1, max(alphas) - min(alphas)), 0, 1)[..., None]
+    mixed = np.array(art).astype(np.float32) * (1 - k) + np.array(soft).astype(np.float32) * k
+    art = Image.fromarray(mixed.astype(np.uint8)).convert("RGBA")
     layer = Image.new("RGBA", size, NAVY + (0,))
-    layer.putalpha(Image.fromarray(alpha))
+    layer.putalpha(Image.fromarray(ramp.astype(np.uint8)))
     return Image.alpha_composite(art, layer)
 
 
@@ -322,12 +456,21 @@ def _frame_and_person(video: str, start: float, end: float, at: float | None, st
     if at is not None:
         # The paused frame itself; if the face isn't clear there, the clearest within a second.
         found = best_frame(video, at, at + 0.5, step=0.5) or best_frame(video, max(0, at - 1.0), at + 1.0, step=0.25)
-    else:
-        found = best_frame(video, start, end, step=step)
-    if not found:
+        if not found:
+            raise RuntimeError("No clear view of the speaker's face was found.")
+        _, img, face = found
+        return cutout(img, face)
+    # Let the app choose: cut the speaker out of the best few frames and keep the cleanest,
+    # so a frame where a guitar or stand is stuck to the speaker loses to one where it isn't.
+    best = None
+    for score, t, img, face in candidate_frames(video, start, end, step, keep=3):
+        person, frac, junk = cutout(img, face, with_junk=True)
+        final = score * max(0.1, 1 - 2.5 * junk)
+        if best is None or final > best[0]:
+            best = (final, person, frac)
+    if best is None:
         raise RuntimeError("No clear view of the speaker's face was found.")
-    _, img, face = found
-    return cutout(img, face)
+    return best[1], best[2]
 
 
 # --- the two layouts ---------------------------------------------------------------
@@ -343,7 +486,7 @@ def sermon_thumbnail(video: str, title_lines: list[tuple[str, str]], label: str,
     W, H = 1280, 720
     if series_art:
         t = THEMES["dark"]
-        canvas = _series_background(series_art, (W, H), [(0, 225), (0.45, 170), (0.7, 60), (1, 40)], "x")
+        canvas = _series_background(series_art, (W, H), [(0, 235), (0.45, 210), (0.68, 90), (1, 40)], "x")
     else:
         t = THEMES[theme]
         canvas = _background((W, H), t)
@@ -366,7 +509,7 @@ def clip_cover(video: str, start: float, end: float, title_lines: list[tuple[str
     W, H = 1080, 1920
     if series_art:
         t = THEMES["dark"]
-        canvas = _series_background(series_art, (W, H), [(0, 120), (0.15, 200), (0.45, 200), (0.7, 90), (1, 60)], "y")
+        canvas = _series_background(series_art, (W, H), [(0, 130), (0.15, 220), (0.45, 220), (0.7, 90), (1, 60)], "y")
     else:
         t = THEMES[theme]
         canvas = _background((W, H), t)
@@ -385,9 +528,12 @@ def clip_cover(video: str, start: float, end: float, title_lines: list[tuple[str
 
 # --- title text ----------------------------------------------------------------------
 
+SOFT_START = {"that", "but", "and", "so", "or", "because", "if", "when", "who", "which"}
+
+
 def split_title(text: str) -> list[str]:
     """A first guess at how to stack a title: a smaller lead-in line, then the last
-    words large, a few at a time ("Advent begins in" / "the dark")."""
+    words large on one or two lines ("Advent begins in" / "the dark")."""
     words = text.split()
     if not words:
         return []
@@ -395,15 +541,16 @@ def split_title(text: str) -> list[str]:
         return [" ".join(words)]
     big = max(1, round(len(words) * 0.4))
     lead, rest = words[:-big], words[-big:]
-    lines, cur = [], ""
-    for w in rest:
-        if cur and len(cur) + 1 + len(w) > 10:
-            lines.append(cur)
-            cur = w
-        else:
-            cur = f"{cur} {w}".strip()
-    lines.append(cur)
-    return [" ".join(lead)] + lines
+    # Joining words read better in the lead-in than as a big word on their own.
+    while len(rest) > 1 and rest[0].lower() in SOFT_START:
+        lead.append(rest.pop(0))
+    text_big = " ".join(rest)
+    if len(text_big) <= 12 or len(rest) == 1:
+        lines = [text_big]
+    else:  # two lines, as even as the words allow
+        cut = min(range(1, len(rest)), key=lambda i: max(len(" ".join(rest[:i])), len(" ".join(rest[i:]))))
+        lines = [" ".join(rest[:cut]), " ".join(rest[cut:])]
+    return ([" ".join(lead)] if lead else []) + lines
 
 
 def title_lines(lines: list[str]) -> list[tuple[str, str]]:

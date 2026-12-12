@@ -452,7 +452,10 @@ async function showVideo(id) {
     ].filter(Boolean).join(" · ");
     // Show what this video was last run for first.
     const order = v.mode === "sermon" ? ["sermon", "clips"] : ["clips", "sermon"];
-    order.forEach(id => view.appendChild($("#" + id)));
+    // Only move the sections when the order changes: moving one takes the cursor out of
+    // any box inside it, which made typing on the covers and thumbnail impossible.
+    const now = [...view.children].map(x => x.id).filter(x => order.includes(x));
+    if (now.join() !== order.join()) order.forEach(id => view.appendChild($("#" + id)));
     drawStatus(v);
     drawAsk(v, state);
     drawSermon(v, state);
@@ -484,6 +487,7 @@ class CoverEditor {
         <div>
           <label class="field">Words on it <span class="muted">(one line per row; with two or more lines the first is smaller)</span>
             <textarea rows="3" data-lines></textarea></label>
+          <div class="ideas small" data-ideas hidden><span class="muted">Ideas:</span></div>
           <label class="field">Small label underneath <span class="muted">(scripture or series)</span><input type="text" data-label maxlength="60"></label>
           <div class="row small">
             <label class="check-inline"><input type="checkbox" data-series> Use the series cover</label>
@@ -499,6 +503,13 @@ class CoverEditor {
     this.$ = sel => $(sel, root);
     const mark = () => { this.edited = true; this.$("[data-make]").disabled = false; };
     this.$("[data-lines]").oninput = mark;
+    this.$("[data-ideas]").onclick = e => {
+      const b = e.target.closest("button[data-idea]");
+      if (!b) return;
+      this.$("[data-lines]").value = b.dataset.idea;
+      mark();
+      this.$("[data-lines]").focus();
+    };
     this.$("[data-label]").oninput = mark;
     this.$("[data-series]").onchange = mark;
     this.$("[data-theme]").onchange = mark;
@@ -514,10 +525,20 @@ class CoverEditor {
     this.$("[data-auto]").onclick = () => this.send({ at: null });
   }
 
+  drawIdeas(list) {
+    const key = JSON.stringify(list);
+    if (key === this.ideasKey) return;  // redrawing would jump under the mouse
+    this.ideasKey = key;
+    const box = this.$("[data-ideas]");
+    box.hidden = !list.length;
+    box.innerHTML = `<span class="muted">Ideas:</span>` + list.map(lines =>
+      `<button class="idea" data-idea="${esc(lines.join("\n"))}" title="Use these words">${esc(lines.join(" "))}</button>`).join("");
+  }
+
   msg(t, err = false) { const m = this.$("[data-msg]"); m.textContent = t; m.className = "msg" + (err ? " err" : ""); }
 
   // Without a series cover the box is greyed out; keep the saved choice for when one is added.
-  useSeries() { return this.$("[data-series]").disabled ? this.d.use_series !== false : this.$("[data-series]").checked; }
+  useSeries() { return this.$("[data-series]").disabled ? !!this.d.use_series : this.$("[data-series]").checked; }
 
   async send(body) {
     this.$("[data-make]").disabled = true;
@@ -537,7 +558,7 @@ class CoverEditor {
     if (!this.edited || force) {
       this.$("[data-lines]").value = (d.lines || []).join("\n");
       this.$("[data-label]").value = d.label || "";
-      this.$("[data-series]").checked = d.use_series !== false && !!(v.series && v.series.cover);
+      this.$("[data-series]").checked = !!d.use_series && !!(v.series && v.series.cover);
       this.$("[data-theme]").value = d.theme || "dark";
     }
     this.$("[data-series]").disabled = !hasArt;
@@ -545,6 +566,8 @@ class CoverEditor {
     this.$("[data-theme]").hidden = hasArt && this.$("[data-series]").checked;
     this.$("[data-frame]").textContent = d.at == null ? "Frame: chosen by the app" : `Frame: ${fmt(d.at)} in the video`;
     this.$("[data-auto]").hidden = d.at == null;
+    // A save's reply has no ideas; keep the ones shown until the next refresh brings them.
+    if (d.suggest) this.drawIdeas(d.suggest);
 
     const img = this.$("img"), st = this.$("[data-state]");
     if (d.file) {
@@ -576,7 +599,7 @@ class SeriesPicker {
     this.root = root; this.onChange = onChange; this.compact = compact;
     this.value = value; this.list = [];
     root.innerHTML = `
-      ${compact ? "" : `<div class="section-head"><h2>Series cover</h2><span class="muted small">The background for this sermon's YouTube thumbnail and clip covers.</span></div>`}
+      ${compact ? "" : `<div class="section-head"><h2>Series cover</h2><span class="muted small">Optional: tick “Use the series cover” on a thumbnail or cover to put this artwork behind it.</span></div>`}
       <div class="${compact ? "series compact" : "card series"}">
         <div class="series-art" data-art></div>
         <div class="series-side">

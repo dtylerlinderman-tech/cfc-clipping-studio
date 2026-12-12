@@ -70,6 +70,7 @@ def clean_cuts(moments: list[dict], transcript: dict,
 
         clips.append({
             **{k: m[k] for k in ("hook_title", "emphasis_words", "reason", "score") if k in m},
+            "cover": {"ideas": list(m.get("cover_words") or [])[:3]},
             "start": round(start, 2),
             "end": round(end, 2),
             "start_sentence": a,
