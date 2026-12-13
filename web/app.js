@@ -62,7 +62,8 @@ const STATUS = {
 };
 const ACTIVE = new Set(["queued", "downloading", "transcribing", "selecting", "waiting", "cutting", "rendering"]);
 function statusLabel(v) {
-  if (v.status === "selecting") return v.mode === "sermon" ? "Finding the sermon" : v.mode === "highlights" ? "Choosing highlights" : "Choosing clips";
+  if (v.status === "selecting") return v.mode === "sermon" ? "Finding the sermon" : v.mode === "highlights" ? "Choosing highlights"
+    : v.mode === "pack" ? "Choosing the week's posts" : "Choosing clips";
   return STATUS[v.status] || v.status;
 }
 function pillClass(s) { return s === "ready" ? "ready" : s === "failed" ? "failed" : s === "waiting" ? "waiting" : ""; }
@@ -71,7 +72,8 @@ function progressBar(v) {
   if (v.progress == null) return `<div class="bar indeterminate"><i></i></div>`;
   return `<div class="bar"><i style="width:${(v.progress * 100).toFixed(1)}%"></i></div>`;
 }
-const MODE_NAME = { clip: "Clip this", sermon: "Full sermon", captions: "Just add captions", highlights: "Mine for highlights" };
+const MODE_NAME = { clip: "Clip this", sermon: "Full sermon", captions: "Just add captions", highlights: "Mine for highlights", pack: "Weekly pack" };
+const GO_LABEL = { clip: "Make clips", sermon: "Find the sermon", highlights: "Find highlights", pack: "Make the weekly pack" };
 
 // ---------- router ----------
 function route() {
@@ -288,6 +290,7 @@ function showHome() {
         <button class="mode" data-mode="sermon"><h3>Full sermon</h3><p>Cut just the sermon out of the full livestream, to post on YouTube as its own video.</p></button>
         <div class="mode soon"><span class="tag">Coming soon</span><h3>Just add captions</h3><p>Keep every word, trim it yourself, and add captions.</p></div>
         <button class="mode" data-mode="highlights"><h3>Mine for highlights</h3><p>Up to 2 of the strongest 4–8 minute passages as wide videos for YouTube and Facebook.</p></button>
+        <button class="mode wide-card" data-mode="pack"><h3>Weekly pack (5 posts)</h3><p>A week of posts from one sermon: two reels, a quote graphic, a carousel of the main points and a long clip for YouTube, with captions and a posting plan.</p></button>
       </div>
       <div class="row">
         <button class="primary big" id="go">Make clips</button>
@@ -308,7 +311,7 @@ function showHome() {
   $$(".mode[data-mode]").forEach(b => b.onclick = () => {
     mode = b.dataset.mode;
     $$(".mode[data-mode]").forEach(x => x.classList.toggle("on", x === b));
-    $("#go").textContent = mode === "sermon" ? "Find the sermon" : mode === "highlights" ? "Find highlights" : "Make clips";
+    $("#go").textContent = GO_LABEL[mode] || "Make clips";
   });
   const drop = $("#drop"), input = $("#file");
   const pick = f => { file = f; drop.innerHTML = `<strong>${esc(f.name)}</strong><br><span class="small">${(f.size / 1e6).toFixed(0)} MB · click to choose a different file</span>`; };
@@ -379,11 +382,11 @@ async function showLibrary() {
       const active = ACTIVE.has(v.status);
       const counts = [v.clip_count ? `${v.clip_count} clips` : "", v.highlight_count ? `${v.highlight_count} highlight${v.highlight_count > 1 ? "s" : ""}` : "",
         (v.clip_count || v.highlight_count) ? `${v.approved_count} approved` : ""].filter(Boolean).join(" · ");
-      const sermon = v.sermon ? "Full sermon cut" : "";
+      const sermon = [v.sermon ? "Full sermon cut" : "", v.pack ? "Weekly pack" : ""].filter(Boolean).join(" · ");
       return `
       <div class="card lib-item" data-id="${v.id}">
         <div>
-          <h3><a href="#/video/${v.id}">${esc(v.title || v.source)}</a></h3>
+          <h3><a href="#/video/${v.id}">${esc(v.name || v.title || v.source)}</a></h3>
           <div class="row small muted">
             <span class="pill ${pillClass(v.status)}">${esc(statusLabel(v))}</span>
             ${v.date ? `<span>${fmtDate(v.date)}</span>` : ""}
@@ -402,6 +405,7 @@ async function showLibrary() {
               <option value="clip">Find new clips</option>
               <option value="highlights">Find new highlights</option>
               <option value="sermon">Find the full sermon</option>
+              <option value="pack">Make a weekly pack</option>
             </select>`}
           <button class="danger" data-del ${active && !["queued", "waiting"].includes(v.status) ? "disabled" : ""}>Delete</button>
         </div>
@@ -412,6 +416,7 @@ async function showLibrary() {
       if (!mode) return;
       const what = mode === "clip" ? "ask Claude for new clips, replacing this video's current clips and review choices"
         : mode === "highlights" ? "ask Claude for new highlights, replacing this video's current highlights and review choices"
+        : mode === "pack" ? "ask Claude for a new weekly pack, replacing this video's current pack and review choices"
         : "find and cut the full sermon again";
       if (!confirm(`This will ${what}. Continue?`)) { sel.value = ""; return; }
       try { await api(`/api/videos/${id}/rerun`, { method: "POST", json: { mode, reselect: true } }); draw(); }
@@ -445,19 +450,21 @@ async function showVideo(id) {
     <div id="status"></div>
     <div id="ask"></div>
     <div id="series"></div>
+    <div id="pack"></div>
     <div id="sermon"></div>
     <div id="clips"></div>
     <div id="highlights"></div>`;
-  const state = { askKey: null, clipCards: new Map(), hlCards: new Map(), sermonCard: null };
+  const state = { askKey: null, clipCards: new Map(), hlCards: new Map(), sermonCard: null, pack: null };
   const draw = v => {
-    $("#vtitle").textContent = v.title || v.source;
+    $("#vtitle").textContent = v.name || v.title || v.source;
     $("#vmeta").innerHTML = [
       v.date && fmtDate(v.date), v.duration && `${fmt(v.duration)} long`,
       /^https?:/.test(v.source) ? `<a href="${esc(v.source)}" target="_blank" rel="noopener">Original video</a>` : null,
     ].filter(Boolean).join(" · ");
     // Show what this video was last run for first.
-    const order = v.mode === "sermon" ? ["sermon", "highlights", "clips"]
-      : v.mode === "highlights" ? ["highlights", "clips", "sermon"] : ["clips", "highlights", "sermon"];
+    const order = v.mode === "pack" ? ["pack", "sermon", "clips", "highlights"]
+      : v.mode === "sermon" ? ["sermon", "pack", "highlights", "clips"]
+      : v.mode === "highlights" ? ["highlights", "clips", "sermon", "pack"] : ["clips", "highlights", "sermon", "pack"];
     // Only move the sections when the order changes: moving one takes the cursor out of
     // any box inside it, which made typing on the covers and thumbnail impossible.
     const now = [...view.children].map(x => x.id).filter(x => order.includes(x));
@@ -466,6 +473,7 @@ async function showVideo(id) {
     drawAsk(v, state);
     drawSermon(v, state);
     drawClips(v, state);
+    drawPack(v, state);
   };
   draw(v);
   new SeriesPicker($("#series"), {
@@ -481,6 +489,21 @@ async function showVideo(id) {
 // ---------- Cover / thumbnail editor ----------
 // One for each clip (a 9:16 cover) and one for the full sermon (a 16:9 YouTube
 // thumbnail). The image is made in the background; this shows it and its settings.
+// Keep in step with THUMB_DESIGNS in studio/thumbnails.py. Clip covers offer navy and light only.
+const THUMB_DESIGNS = [
+  ["cinema", "Cinematic, title along the bottom"],
+  ["dark", "Navy, speaker cut out"],
+  ["light", "Light, speaker cut out"],
+  ["red", "Red, speaker cut out"],
+  ["photo", "Stage photo, title on the left"],
+  ["split", "Light blue panel and photo"],
+  ["mono", "Black and gold, black-and-white speaker"],
+  ["sand", "Warm sand, speaker cut out"],
+  ["cinema_cfc", "Cinematic, CFC slide style"],
+  ["tinted", "Navy-tinted stage, speaker in colour"],
+  ["words", "Navy, words only (like the event slides)"],
+  ["gold", "Teal and gold, speaker cut out"]];
+
 class CoverEditor {
   constructor(root, { title, wide, save, frameTime }) {
     this.root = root; this.save = save; this.frameTime = frameTime; this.wide = wide;
@@ -497,7 +520,7 @@ class CoverEditor {
           <label class="field">Small label underneath <span class="muted">(scripture or series)</span><input type="text" data-label maxlength="60"></label>
           <div class="row small">
             <label class="check-inline"><input type="checkbox" data-series> Use the series cover</label>
-            <select data-theme title="Background when there's no series cover"><option value="dark">Navy background</option><option value="light">Light background</option></select>
+            <select data-theme title="Design when the series cover isn't used">${(wide ? THUMB_DESIGNS : THUMB_DESIGNS.filter(([k]) => k === "dark" || k === "light")).map(([k, n]) => `<option value="${k}">${n}</option>`).join("")}</select>
           </div>
           <div class="row small cover-frame"><span data-frame></span>
             <button data-pick title="Pause the video above on a good moment, then click">Use the frame the video is paused on</button>
@@ -721,7 +744,8 @@ class SeriesPicker {
 function stepsFor(v) {
   const list = v.mode === "sermon"
     ? [["downloading", "Download"], ["transcribing", "Transcribe"], ["selecting", "Find the sermon"], ["rendering", "Render"]]
-    : [["downloading", "Download"], ["transcribing", "Transcribe"], ["selecting", v.mode === "highlights" ? "Choose highlights" : "Choose clips"],
+    : [["downloading", "Download"], ["transcribing", "Transcribe"],
+       ["selecting", v.mode === "highlights" ? "Choose highlights" : v.mode === "pack" ? "Choose the posts" : "Choose clips"],
        ["cutting", "Clean up cuts"], ["rendering", "Render"]];
   const cur = v.status === "waiting" ? "selecting" : v.status;
   const idx = list.findIndex(([k]) => k === cur);
@@ -768,7 +792,8 @@ function drawAsk(v, state) {
   state.askKey = key;
   const first = v.ask.first;
   const what = v.mode === "sermon" ? "where the sermon starts and ends"
-    : v.mode === "highlights" ? "which passages make the best highlights" : "which moments to clip";
+    : v.mode === "highlights" ? "which passages make the best highlights"
+    : v.mode === "pack" ? "which posts to make this week" : "which moments to clip";
   el.innerHTML = `<div class="card ask">
     <h2>${first ? `Your turn: ask Claude ${what}` : "Claude needs to fix a few things"}</h2>
     <ol>
@@ -811,7 +836,7 @@ function drawAsk(v, state) {
 
 // ---------- clips ----------
 function drawClips(v, state) {
-  drawClipList($("#clips"), v, v.clips.filter(c => c.kind !== "highlight"), state.clipCards, false);
+  drawClipList($("#clips"), v, v.clips.filter(c => !c.kind || c.kind === "short"), state.clipCards, false);
   drawClipList($("#highlights"), v, v.clips.filter(c => c.kind === "highlight"), state.hlCards, true);
 }
 
@@ -845,7 +870,7 @@ function drawClipList(el, v, clips, cards, wide) {
 class ClipCard {
   constructor(v, c) {
     this.v = v; this.c = c; this.mode = "start"; this.words = null; this.dirty = {};
-    this.wide = c.kind === "highlight";
+    this.wide = c.kind === "highlight" || c.kind === "pack_long";
     const el = this.el = document.createElement("article");
     el.className = "card clip" + (this.wide ? " wide" : "");
     el.innerHTML = `
@@ -1089,7 +1114,8 @@ class ClipCard {
     const el = this.el;
     el.classList.toggle("approved", c.status === "approved");
     el.classList.toggle("rejected", c.status === "rejected");
-    $(".num", el).textContent = `${this.wide ? "Highlight" : "Clip"} ${c.n}`;
+    $(".num", el).textContent = c.kind === "pack_reel" ? `Reel ${c.n}` : c.kind === "pack_long" ? "Long clip"
+      : `${this.wide ? "Highlight" : "Clip"} ${c.n}`;
     $("[data-time]", el).textContent = `${fmt(c.start)}–${fmt(c.end)} in the video · ${fmt(c.end - c.start)}`;
     $("[data-score]", el).textContent = c.score ? `Score ${c.score}/10` : "";
     $("[data-score]", el).hidden = !c.score;
@@ -1126,6 +1152,303 @@ class ClipCard {
     this.refreshButtons();
     this.cover.update(v, c.cover);
   }
+}
+
+// ---------- weekly content pack ----------
+// All five posts on one screen, in posting order. The reels and the long clip are clip
+// cards; the quote and carousel are images with their text to edit. Each post has its
+// day, its caption, Regenerate, and Approve or Reject. Export copies the approved ones.
+const PACK_LABEL = { reel_1: "Reel", reel_2: "Reel", quote: "Quote graphic", carousel: "Carousel", long: "YouTube long clip" };
+const DAY_LONG = { Mon: "Monday", Tue: "Tuesday", Wed: "Wednesday", Thu: "Thursday", Fri: "Friday", Sat: "Saturday", Sun: "Sunday" };
+const PACK_DEFAULT_ORDER = ["reel_1", "quote", "carousel", "reel_2", "long"];
+
+function packClip(v, asset) {
+  if (asset === "long") return v.clips.find(c => c.kind === "pack_long");
+  return v.clips.find(c => c.kind === "pack_reel" && c.n === Number(asset.slice(-1)));
+}
+function packStatus(v, asset) {
+  const c = packClip(v, asset);
+  if (asset === "quote" || asset === "carousel") return (v.pack[asset] || {}).status || "pending";
+  return c ? c.status : "missing";
+}
+function shortDate(iso) {
+  if (!iso) return "";
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+
+function drawPack(v, state) {
+  const el = $("#pack");
+  if (!v.pack) { el.innerHTML = ""; state.pack = null; return; }
+  if (!state.pack) state.pack = new PackView(el, v);
+  state.pack.update(v);
+}
+
+class PackView {
+  constructor(el, v) {
+    this.el = el; this.v = v; this.items = new Map(); this.settings = null;
+    el.innerHTML = `
+      <div class="section-head"><h2>Weekly pack</h2><span class="muted small" data-sum></span><span class="spacer"></span>
+        <button class="primary" data-export>Export approved posts</button></div>
+      <div class="card pack-plan">
+        <div class="row"><strong>Posting days</strong><span class="muted small">Saved for every pack. Files are numbered in this order.</span></div>
+        <div class="pack-days" data-days></div>
+        <details data-closing><summary>Closing slide of the carousel</summary>
+          <div class="two">
+            <label class="field">Church name<input type="text" data-set="church"></label>
+            <label class="field">Big words<input type="text" data-set="invite"></label>
+            <label class="field">Service times<input type="text" data-set="times"></label>
+            <label class="field">Website<input type="text" data-set="web"></label>
+          </div>
+          <div class="row"><button data-save-closing>Save and remake carousels</button><span class="msg" data-closing-msg></span></div>
+        </details>
+        <div data-export-result></div>
+      </div>
+      <div class="stack" data-items></div>`;
+    $("[data-export]", el).onclick = () => this.export();
+    $("[data-save-closing]", el).onclick = () => this.saveClosing();
+    this.loadSettings();
+  }
+
+  async loadSettings() {
+    try { this.settings = await api("/api/pack/settings"); } catch (e) { toast(e.message, true); return; }
+    const box = $("[data-days]", this.el);
+    box.innerHTML = PACK_DEFAULT_ORDER.map(a => `<label class="field">${a === "reel_1" ? "Reel 1" : a === "reel_2" ? "Reel 2" : PACK_LABEL[a]}
+      <select data-day="${a}">${this.settings.day_choices.map(d => `<option value="${d}"${this.settings.days[a] === d ? " selected" : ""}>${DAY_LONG[d]}</option>`).join("")}</select></label>`).join("");
+    $$("[data-day]", box).forEach(sel => sel.onchange = async () => {
+      try {
+        this.settings = await api("/api/pack/settings", { method: "PUT", json: { days: { [sel.dataset.day]: sel.value } } });
+        this.update(await api(`/api/videos/${this.v.id}`));
+        toast("Posting days saved.");
+      } catch (e) { toast(e.message, true); }
+    });
+    $$("[data-set]", this.el).forEach(i => (i.value = this.settings[i.dataset.set] || ""));
+  }
+
+  async saveClosing() {
+    const body = {};
+    $$("[data-set]", this.el).forEach(i => (body[i.dataset.set] = i.value));
+    const msg = $("[data-closing-msg]", this.el);
+    try {
+      this.settings = await api("/api/pack/settings", { method: "PUT", json: body });
+      msg.className = "msg"; msg.textContent = "Saved. The carousels are being remade.";
+    } catch (e) { msg.className = "msg err"; msg.textContent = e.message; }
+  }
+
+  async export() {
+    const btn = $("[data-export]", this.el);
+    btn.disabled = true;
+    try {
+      await api(`/api/videos/${this.v.id}/pack/export`, { method: "POST" });
+      this.update(await api(`/api/videos/${this.v.id}`));
+      toast("Exported.");
+    } catch (e) { toast(e.message, true); }
+    btn.disabled = false;
+  }
+
+  update(v) {
+    this.v = v;
+    const order = v.pack.order || PACK_DEFAULT_ORDER;
+    const approved = order.filter(a => packStatus(v, a) === "approved").length;
+    $("[data-sum]", this.el).textContent = `${approved} of 5 approved · Every pick is a suggestion until you approve it. Only approved posts are exported.`;
+    const ex = v.pack.export;
+    $("[data-export-result]", this.el).innerHTML = ex ? `<p class="small">Last exported ${esc(ex.at.replace("T", " "))}: ${ex.files.length} files in
+      <code>${esc(ex.folder)}</code> · <a href="/api/videos/${v.id}/pack/zip">Download as .zip</a>${ex.left_out.length ? ` · Left out (not approved): ${ex.left_out.map(a => esc(PACK_LABEL[a])).join(", ")}` : ""}</p>` : "";
+    const list = $("[data-items]", this.el);
+    order.forEach((asset, k) => {
+      let item = this.items.get(asset);
+      if (!item) { item = new PackItem(v, asset); this.items.set(asset, item); }
+      list.appendChild(item.el);
+      item.update(v, k + 1);
+    });
+  }
+}
+
+class PackItem {
+  constructor(v, asset) {
+    this.asset = asset; this.v = v; this.body = null; this.bodyKey = null;
+    const el = this.el = document.createElement("section");
+    el.className = "pack-item";
+    el.innerHTML = `
+      <div class="pack-head"><span class="pack-num"></span><div><h3 data-title></h3><span class="small muted" data-when></span></div>
+        <span class="spacer"></span><span class="small muted" data-regen-note></span><button data-regen title="Ask Claude for a different pick for this post">↻ Regenerate</button></div>
+      <div class="pack-caption">
+        <label class="field">Post caption<textarea data-caption rows="3"></textarea></label>
+        <div class="row"><button data-save-caption disabled>Save caption</button><button data-copy-caption>Copy</button><span class="msg" data-cap-msg></span></div>
+      </div>
+      <div data-body></div>`;
+    const ta = $("[data-caption]", el);
+    ta.oninput = () => { ta.dataset.dirty = "1"; $("[data-save-caption]", el).disabled = false; };
+    $("[data-save-caption]", el).onclick = () => this.saveCaption();
+    $("[data-copy-caption]", el).onclick = async () => { await copyText(ta.value); toast("Caption copied."); };
+    $("[data-regen]", el).onclick = () => this.regenerate();
+  }
+
+  async saveCaption() {
+    const ta = $("[data-caption]", this.el), msg = $("[data-cap-msg]", this.el);
+    try {
+      await api(`/api/videos/${this.v.id}/pack`, { method: "PATCH", json: { captions: { [this.asset]: ta.value } } });
+      delete ta.dataset.dirty; $("[data-save-caption]", this.el).disabled = true;
+      msg.className = "msg"; msg.textContent = "Saved.";
+    } catch (e) { msg.className = "msg err"; msg.textContent = e.message; }
+  }
+
+  async regenerate() {
+    const what = PACK_LABEL[this.asset].toLowerCase();
+    if (!confirm(`Ask Claude for a different ${what}? This replaces the current one, its caption and its approval.`)) return;
+    try { await api(`/api/videos/${this.v.id}/pack/regenerate`, { method: "POST", json: { asset: this.asset } }); toast("Asking Claude for a new one…"); }
+    catch (e) { toast(e.message, true); }
+  }
+
+  update(v, n) {
+    this.v = v;
+    const a = this.asset, el = this.el;
+    const day = v.pack.days?.[a];
+    $(".pack-num", el).textContent = n;
+    $("[data-title]", el).textContent = `${DAY_LONG[day] || ""} · ${PACK_LABEL[a]}`;
+    $("[data-when]", el).textContent = v.pack.dates?.[a] ? `Post on ${shortDate(v.pack.dates[a])}` : "";
+    const st = packStatus(v, a);
+    el.classList.toggle("approved", st === "approved");
+    el.classList.toggle("rejected", st === "rejected");
+    const busy = ACTIVE.has(v.status);
+    const regenNow = busy && v.pack.regen === a;
+    $("[data-regen]", el).disabled = busy;
+    $("[data-regen-note]", el).textContent = regenNow ? "Choosing a new one…" : "";
+    const ta = $("[data-caption]", el);
+    if (!ta.dataset.dirty && document.activeElement !== ta) ta.value = (v.pack.captions || {})[a] || "";
+
+    // The post itself.
+    const box = $("[data-body]", el);
+    if (a === "quote" || a === "carousel") {
+      if (!this.body) { this.body = a === "quote" ? new QuoteCard(v) : new CarouselCard(v); box.appendChild(this.body.el); }
+      this.body.update(v);
+      return;
+    }
+    const c = packClip(v, a);
+    const key = c ? c.id : null;
+    if (key !== this.bodyKey) {
+      box.innerHTML = "";
+      this.body = c ? new ClipCard(v, c) : null;
+      this.bodyKey = key;
+      if (this.body) box.appendChild(this.body.el);
+      else box.innerHTML = `<div class="card empty small">${regenNow ? "Choosing a new one…" : "No usable pick for this post. Use Regenerate to ask Claude for another."}</div>`;
+    }
+    if (this.body) this.body.update(v, c);
+  }
+}
+
+class GfxCard {
+  constructor(v, asset) {
+    this.v = v; this.asset = asset; this.dirty = false;
+    const el = this.el = document.createElement("article");
+    el.className = "card pack-gfx";
+    el.innerHTML = `<div class="gfx-imgs" data-imgs></div>
+      <div>
+        <div class="clip-top"><span class="pill" data-state></span><span class="small muted" data-info></span></div>
+        <div data-fields></div>
+        <div class="actions">
+          <button class="approve" data-approve>✓ Approve</button>
+          <button class="reject" data-reject>✕ Reject</button>
+          <span class="spacer"></span>
+          <button data-reset hidden>Undo changes</button>
+          <button class="primary" data-save disabled>Save and remake</button>
+        </div>
+        <p class="msg" data-msg></p>
+      </div>`;
+    $("[data-approve]", el).onclick = () => this.setStatus(this.g.status === "approved" ? "pending" : "approved");
+    $("[data-reject]", el).onclick = () => this.setStatus(this.g.status === "rejected" ? "pending" : "rejected");
+    $("[data-save]", el).onclick = () => this.save();
+    $("[data-reset]", el).onclick = () => { this.dirty = false; this.fill(); this.refresh(); };
+    $("[data-fields]", el).addEventListener("input", () => { this.dirty = true; this.refresh(); });
+  }
+  get g() { return this.v.pack[this.asset] || {}; }
+  msg(text, err = false) { const m = $("[data-msg]", this.el); m.textContent = text; m.className = "msg" + (err ? " err" : ""); }
+  refresh() { $("[data-save]", this.el).disabled = !this.dirty; $("[data-reset]", this.el).hidden = !this.dirty; }
+  async setStatus(status) {
+    try { this.update(await api(`/api/videos/${this.v.id}/pack`, { method: "PATCH", json: { [`${this.asset}_status`]: status } })); }
+    catch (e) { this.msg(e.message, true); }
+  }
+  async save() {
+    try {
+      $("[data-save]", this.el).disabled = true;
+      const v = await api(`/api/videos/${this.v.id}/pack`, { method: "PATCH", json: this.body() });
+      this.dirty = false; this.update(v, true);
+      this.msg("Saved. Making the new image…");
+    } catch (e) { this.msg(e.message, true); this.refresh(); }
+  }
+  update(v, force = false) {
+    const prev = this.g;
+    this.v = v;
+    const g = this.g, el = this.el;
+    el.classList.toggle("approved", g.status === "approved");
+    el.classList.toggle("rejected", g.status === "rejected");
+    const st = $("[data-state]", el);
+    st.textContent = g.status === "approved" ? "Approved" : g.status === "rejected" ? "Rejected" : "Not reviewed";
+    st.className = "pill " + (g.status === "pending" ? "" : g.status || "");
+    $("[data-approve]", el).classList.toggle("on", g.status === "approved");
+    $("[data-reject]", el).classList.toggle("on", g.status === "rejected");
+    const files = this.asset === "quote" ? (g.file ? [g.file] : []) : (g.files || []);
+    const making = ["queued", "making"].includes(g.state);
+    const key = `${g.version}:${files.join()}:${g.state}`;
+    if (key !== this.imgKey) {
+      this.imgKey = key;
+      $("[data-imgs]", el).innerHTML = (files.length ? files.map((f, i) =>
+        `<a href="${mediaUrl(v.folder, "pack", f, g.version)}" target="_blank" rel="noopener" title="Open full size"><img src="${mediaUrl(v.folder, "pack", f, g.version)}" alt="Slide ${i + 1}"></a>`).join("")
+        : `<div class="gfx-empty"></div>`)
+        + (making ? `<div class="gfx-note">Making the image…</div>` : g.state === "failed" ? `<div class="gfx-note err">${esc(g.error || "Couldn't make it.")}</div>` : "");
+      if (prev.state && prev.state !== "ready" && g.state === "ready") this.msg("Image updated.");
+    }
+    if (force || (!this.dirty && !el.contains(document.activeElement))) this.fill();
+    this.info();
+    this.refresh();
+  }
+}
+
+class QuoteCard extends GfxCard {
+  constructor(v) {
+    super(v, "quote");
+    $("[data-fields]", this.el).innerHTML = `<label class="field">Quote <span class="muted">(the preacher's own words; at most 40)</span><textarea data-text rows="3"></textarea></label>`;
+  }
+  fill() { $("[data-text]", this.el).value = this.g.text || ""; }
+  body() { return { quote_text: $("[data-text]", this.el).value }; }
+  info() { $("[data-info]", this.el).textContent = this.g.at != null ? `Said at ${fmt(this.g.at)} in the video · 4:5 image` : "4:5 image"; }
+}
+
+class CarouselCard extends GfxCard {
+  constructor(v) {
+    super(v, "carousel");
+    const f = $("[data-fields]", this.el);
+    f.innerHTML = `<label class="field">Title slide<input type="text" data-title maxlength="80"></label>
+      <div data-points class="points"></div>
+      <button data-add>+ Add a point</button>`;
+    $("[data-add]", f).onclick = () => {
+      if ($$(".point", f).length >= 6) return toast("Six points at most.", true);
+      $("[data-points]", f).insertAdjacentHTML("beforeend", this.pointHtml({ heading: "", one_line: "" }, $$(".point", f).length + 1));
+      this.dirty = true; this.refresh();
+    };
+    f.addEventListener("click", e => {
+      const rm = e.target.closest("[data-rm]");
+      if (!rm) return;
+      rm.closest(".point").remove();
+      $$(".point .pnum", f).forEach((x, i) => (x.textContent = i + 1));
+      this.dirty = true; this.refresh();
+    });
+  }
+  pointHtml(p, n) {
+    return `<div class="point"><span class="pnum">${n}</span>
+      <input type="text" data-h placeholder="Point heading" value="${esc(p.heading)}" maxlength="70">
+      <input type="text" data-l placeholder="One sentence that explains it" value="${esc(p.one_line)}" maxlength="200">
+      <button data-rm title="Remove this point">✕</button></div>`;
+  }
+  fill() {
+    $("[data-title]", this.el).value = this.g.title || "";
+    $("[data-points]", this.el).innerHTML = (this.g.points || []).map((p, i) => this.pointHtml(p, i + 1)).join("");
+  }
+  body() {
+    return { carousel_title: $("[data-title]", this.el).value,
+      carousel_points: $$(".point", this.el).map(p => ({ heading: $("[data-h]", p).value, one_line: $("[data-l]", p).value })) };
+  }
+  info() { $("[data-info]", this.el).textContent = `${(this.g.points || []).length + 2} slides, 4:5 · title, one per point, then service times`; }
 }
 
 // ---------- full sermon ----------
@@ -1298,4 +1621,13 @@ class SermonCard {
     b.textContent = INFO.ai_mode === "api" ? "Claude: API" : "Claude: paste into claude.ai";
   } catch { /* the page still works */ }
   route();
+  // After the server restarts with an update, reload so the page runs the new screens.
+  // Waits while you're typing in a box, so nothing you're writing is lost.
+  setInterval(async () => {
+    try {
+      const now = await api("/api/info");
+      const typing = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+      if (INFO && INFO.boot && now.boot !== INFO.boot && !typing) location.reload();
+    } catch { /* server restarting; try again next time */ }
+  }, 10000);
 })();

@@ -34,19 +34,31 @@ def transcribe(video: Video, force: bool = False) -> dict:
         print("  Extracting audio...")
         run(["ffmpeg", "-y", "-v", "error", "-i", video.path, "-vn", "-ac", "1", "-ar", "16000", str(wav)])
 
-    words, segments = _whisper(wav, video.duration)
+    skip = intro_skip(video.duration)
+    if skip:
+        print(f"  Skipping the first {fmt_time(skip)} (welcome, announcements and worship); "
+              "the sermon starts well after that.")
+    words, segments = _whisper(wav, video.duration, skip)
     if not words:
         raise StudioError("No speech was found in this video.")
-    music = find_music(words, segments, _energy_per_second(wav), video.duration)
+    music = find_music(words, segments, _energy_per_second(wav), video.duration, skip)
     sentences = build_sentences(words, music)
 
     data = {"model": config.WHISPER_MODEL, "words": words, "segments": segments,
-            "sentences": sentences, "music": music}
+            "sentences": sentences, "music": music, "skipped": skip}
     write_json(out_path, data)
     music_total = sum(e - s for s, e in music)
     print(f"  {len(words)} words, {len(sentences)} sentences; "
           f"{len(music)} music section(s) totalling {fmt_time(music_total)} will be left out.")
     return data
+
+
+def intro_skip(duration: float) -> float:
+    """Seconds to leave out at the start. In a full service the sermon starts 25-40
+    minutes in, so the welcome and worship set needn't be transcribed. Recordings
+    shorter than a full service (an upload of just the sermon) are transcribed whole."""
+    skip = config.SKIP_INTRO_MINUTES * 60
+    return float(skip) if skip and duration >= config.FULL_SERVICE_MINUTES * 60 else 0.0
 
 
 # --- Whisper -----------------------------------------------------------------
@@ -87,14 +99,14 @@ def _quiet_cut(f: wave.Wave_read, mark: int, rate: int) -> int:
     return lo + int(np.argmin(smooth)) * hop + hop // 2
 
 
-def _whisper(wav: Path, duration: float) -> tuple[list[dict], list[dict]]:
+def _whisper(wav: Path, duration: float, skip: float = 0.0) -> tuple[list[dict], list[dict]]:
     model = _load_model()
     words: list[dict] = []
     segments: list[dict] = []
     started, last_pct = time.time(), -10
     with wave.open(str(wav), "rb") as f:
         rate, total = f.getframerate(), f.getnframes()
-        pos = 0
+        pos = min(int(skip * rate), total)
         while pos < total:
             mark = pos + CHUNK_SECONDS * rate
             cut = total if mark >= total - 60 * rate else _quiet_cut(f, mark, rate)
@@ -119,7 +131,7 @@ def _whisper(wav: Path, duration: float) -> tuple[list[dict], list[dict]]:
                     token = w.word.strip()
                     if token:
                         words.append({"w": token, "s": round(w.start + offset, 2), "e": round(w.end + offset, 2)})
-                done = (seg.end + offset) / max(duration, 1)
+                done = (seg.end + offset - skip) / max(duration - skip, 1)
                 progress.update(min(done, 1.0))
                 pct = int(100 * done)
                 if pct >= last_pct + 10:
@@ -166,7 +178,7 @@ def _segment_sounds_sung(seg: dict, words: list[dict]) -> bool:
 
 
 def find_music(words: list[dict], segments: list[dict], energy: np.ndarray,
-               duration: float) -> list[list[float]]:
+               duration: float, skip: float = 0.0) -> list[list[float]]:
     """Mark worship songs and band sections.
 
     A second counts as music if Whisper's segment there sounds sung (long, drawn-out
@@ -189,6 +201,8 @@ def find_music(words: list[dict], segments: list[dict], energy: np.ndarray,
         energy = np.pad(energy, (0, max(0, n - len(energy))), constant_values=-120)[:n]
         speech_level = np.median(energy[has_words]) if has_words.any() else -20
         raw |= (~has_words) & (energy > speech_level - 10)
+
+    raw[: int(skip)] = False  # not transcribed, so nothing to judge there
 
     # Majority vote over an 11 s window smooths out stray seconds.
     smooth = np.convolve(raw.astype(float), np.ones(11) / 11, mode="same") > 0.5

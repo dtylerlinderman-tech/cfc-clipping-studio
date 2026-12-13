@@ -206,9 +206,14 @@ def _crop_filter(src_w: int, src_h: int) -> str:
     return f"crop={src_w}:{ch}:0:{(src_h - ch) // 2}"
 
 
+WIDE_KINDS = ("highlight", "pack_long")
+_NAME_PART = {"highlight": "highlight-{n:02d}", "pack_reel": "pack-reel-{n}", "pack_long": "pack-long"}
+
+
 def clip_filename(video: Video, clip: dict) -> str:
-    n = f"highlight-{clip['n']:02d}" if clip.get("kind") == "highlight" else f"{clip['n']:02d}"
-    return f"{video.date}_{slugify(video.title, 30)}_{n}_{slugify(clip.get('hook_title', 'clip'), 40)}.mp4"
+    n = _NAME_PART.get(clip.get("kind"), "{n:02d}").format(n=clip["n"])
+    title = clip.get("name_title") or video.title  # the weekly pack names files by the passage
+    return f"{video.date}_{slugify(title, 30)}_{n}_{slugify(clip.get('hook_title', 'clip'), 40)}.mp4"
 
 
 def _fit_wide(src_w: int, src_h: int) -> str:
@@ -227,9 +232,10 @@ def render_clip(video: Video, clip: dict, total: int | None = None) -> Path:
     """Render one clip into media/<video>/clips/ and return its path.
 
     `clip` needs start, end, n, hook_title and words (the words inside the clip). A clip
-    with kind "highlight" is rendered wide (16:9) instead of vertical.
+    of a kind in WIDE_KINDS (a highlight or the weekly pack's long clip) is rendered
+    wide (16:9) instead of vertical.
     """
-    wide = clip.get("kind") == "highlight"
+    wide = clip.get("kind") in WIDE_KINDS
     out_dir = video.workdir / "clips"
     out_dir.mkdir(parents=True, exist_ok=True)
     src_w, src_h = probe_video_size(Path(video.path))

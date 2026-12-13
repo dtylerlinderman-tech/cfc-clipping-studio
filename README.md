@@ -2,9 +2,10 @@
 
 Turns a Sunday sermon recording into ready-to-post vertical clips with branded
 captions, or cuts the full sermon out of a livestream, and makes the YouTube
-thumbnail and clip covers. Phases 1–3 of the build plan are done: the pipeline, the
-web app, and the brand kit with thumbnails. The other modes and export (Phase 4) and
-the volunteer hand-off (Phase 5) come next.
+thumbnail and clip covers, or mines 4–8 minute highlights, or makes a whole weekly
+content pack (two reels, a quote graphic, a carousel and a long YouTube clip, with a
+posting plan). Phases 1–3 of the build plan are done, plus highlights and the weekly
+pack. *Just add captions* and the volunteer hand-off (Phase 5) come next.
 
 ## The web app
 
@@ -17,9 +18,9 @@ It opens http://localhost:8765 in your browser. Keep the terminal window open wh
 you work; close it (or press Ctrl+C) to stop. Only this computer can reach the app.
 
 - **Add a video**: paste a YouTube link or upload a file, optionally give the sermon
-  title, and pick **Clip this** (vertical clips) or **Full sermon** (the sermon cut out
-  of the livestream). *Just add captions* and *Mine for highlights* are shown as
-  "Coming soon" until Phase 4.
+  title, and pick **Clip this** (vertical clips), **Full sermon** (the sermon cut out
+  of the livestream), **Mine for highlights** (wide 4–8 minute passages) or
+  **Weekly pack (5 posts)**. *Just add captions* is shown as "Coming soon".
 - **Library**: every video, newest first, with live status (Downloading,
   Transcribing, Choosing, Needs you, Rendering, Ready), a progress bar and clip
   counts. From here: open, run again (find new clips, or find the full sermon) or
@@ -57,6 +58,24 @@ you work; close it (or press Ctrl+C) to stop. Only this computer can reach the a
   latest clip with the settings applied, drawn by the same code that renders clips.
   Upload a font (.ttf, .otf, .woff) or a logo (a PNG with a transparent background).
   **Reset to CFC defaults** puts it back.
+
+- **Weekly pack**: one Claude call picks everything for the week from the sermon
+  (never the worship music): two different 30–90 second reels, one quote in the
+  preacher's own words, a 3–5 point carousel and the best 4–8 minute passage for
+  YouTube, with a caption for each. The video page then shows all five posts in
+  posting order, each with its day and date, its caption (edit, save, copy) and
+  **Regenerate** (asks Claude for a different pick for just that post). Reels and the
+  long clip are trimmed and retitled like any clip and get a cover or thumbnail. The
+  quote graphic (4:5) and carousel (4:5: title slide, one slide per point, closing
+  slide with the church name, service times and website) are drawn from HTML with
+  Playwright in the brand fonts and colours; edit the words and **Save and remake**.
+  Every pick is a suggestion until approved. **Export approved posts** copies them to
+  `media/weekly-packs/<date>_<passage>/` with each file numbered in posting order
+  (`1_reel_…`, `2_quote.png`, `3_carousel_01.png` …, `5_youtube_long_…`) and a
+  `posting-plan.txt` with the day, date and caption for each post; **Download zip**
+  gets the folder. Posting days (default: reels, quote and carousel Monday–Thursday,
+  long clip Friday) and the closing-slide details are set once at the top of the pack
+  and apply to every pack.
 
 Work is saved as it goes. If the app is closed mid-way, anything unfinished picks up
 again the next time it starts (the download and transcript are never redone).
@@ -189,7 +208,8 @@ run the same command again.
 - Face tracking follows one speaker. On a two-person shot it follows the larger face, and on a full-screen slide it holds its last position, so a scripture slide can be cut off at the sides.
 - A 1080p wide source cropped to 9:16 is upscaled from about 608×1080, so it is a little soft. A 4K source would look sharper but downloads more slowly.
 - The thumbnail cut-out needs a clear view of the speaker's face; when the chosen frame has none the page says so and you pick another. Busy backgrounds (a band behind the speaker) can leave bits of stage in the cut-out.
-- The end card from the brand kit section of the plan (name, service times) isn't built yet; it can come with export in Phase 4.
+- The end card on video clips (name, service times) isn't built yet; the carousel's closing slide carries them for now.
+- The quote and carousel images need Microsoft Edge or Google Chrome installed (Playwright drives the browser already on the computer). Without either, run `playwright install chromium` once.
 - Music detection is tuned on a synthetic test so far. Check it on two or three real CFC services (including one with worship before and after the message) and adjust the thresholds in `studio/transcribe.py` if it misses or over-marks.
 
 ## Files
@@ -212,5 +232,7 @@ run the same command again.
 | `studio/progress.py` | Progress reporting from the pipeline stages |
 | `studio/brand.py` | Brand kit: settings, fonts, logos, live preview |
 | `studio/thumbnails.py` | Sermon YouTube thumbnail and clip covers |
+| `studio/pack.py` | Weekly pack: the Claude call, checks, posting days, export |
+| `studio/graphics.py` | Quote graphic and carousel images (HTML drawn with Playwright) |
 | `fonts/`, `brand/` | CFC fonts (not in git) and logo files |
 | `web/` | The screens: `index.html`, `app.css`, `app.js` |

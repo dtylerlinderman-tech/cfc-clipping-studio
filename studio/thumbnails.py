@@ -36,6 +36,9 @@ LIGHT = (174, 210, 211)
 RED = (183, 55, 47)
 PAPER = (238, 243, 242)
 PAPER_2 = (222, 233, 233)
+CREAM = (246, 241, 230)  # the off-white of CFC's event slides
+RUST = (196, 86, 62)     # the rule under titles on CFC's event slides
+GOLD = (214, 182, 104)
 BRAND_DIR = config.ROOT / "brand"  # official CFC logo files (full logo and cross, colour and white)
 
 THEMES = {
@@ -45,7 +48,48 @@ THEMES = {
     "light": {"bg": PAPER, "bands": [PAPER_2, (210, 226, 226)], "big": NAVY, "small": RED,
               "frame": NAVY + (60,), "label_bg": NAVY, "label_fg": (255, 255, 255), "mark": NAVY,
              "cross": "CFC-Cross_FullColor-Dark.png"},
+    # The designs below are for the 16:9 YouTube thumbnail only; clip covers fall back to "dark".
+    "red": {"bg": RED, "bands": [(166, 46, 39), (199, 70, 61)], "big": (255, 255, 255), "small": (255, 214, 205),
+            "frame": (255, 255, 255, 80), "label_bg": NAVY, "label_fg": (255, 255, 255), "mark": (255, 255, 255),
+            "cross": "CFC-Cross_OneColor-White.png"},
+    "mono": {"bg": (17, 17, 17), "bands": [(26, 26, 26), (34, 34, 34)], "big": (255, 255, 255), "small": (232, 176, 75),
+             "frame": (255, 255, 255, 50), "label_bg": (232, 176, 75), "label_fg": (17, 17, 17), "mark": (255, 255, 255),
+             "cross": "CFC-Cross_OneColor-White.png", "gray": True},
+    "sand": {"bg": (242, 234, 223), "bands": [(233, 222, 207), (225, 211, 194)], "big": (30, 27, 24),
+             "small": (192, 86, 47), "frame": (30, 27, 24, 60), "label_bg": (192, 86, 47), "label_fg": (255, 255, 255),
+             "mark": (30, 27, 24), "cross": "CFC-Cross_FullColor-Dark.png"},
+    "photo": {"layout": "photo", "big": (255, 255, 255), "small": LIGHT, "frame": (255, 255, 255, 70),
+              "label_bg": RED, "label_fg": (255, 255, 255), "mark": (255, 255, 255),
+              "cross": "CFC-Cross_OneColor-White.png", "wash": (4, 22, 28)},
+    "split": {"layout": "split", "bg": LIGHT, "big": NAVY, "small": RED, "frame": NAVY + (60,),
+              "label_bg": NAVY, "label_fg": (255, 255, 255), "mark": (255, 255, 255),
+              "cross": "CFC-Cross_OneColor-White.png"},
+    "cinema": {"layout": "cinema", "big": (255, 255, 255), "small": (255, 225, 160), "frame": (255, 255, 255, 0),
+               "label_bg": (255, 255, 255), "label_fg": (17, 17, 17), "mark": (255, 255, 255),
+               "cross": "CFC-Cross_OneColor-White.png", "wash": (0, 0, 0)},
+    # From CFC's own event artwork: thin inset frame, cream serif title, a short red rule,
+    # then the passage in the sans underneath (no box).
+    "cinema_cfc": {"layout": "cinema", "rule": True, "big": CREAM, "small": CREAM, "frame": LIGHT + (150,),
+                   "label_fg": CREAM, "rule_color": RUST, "mark": CREAM,
+                   "cross": "CFC-Cross_OneColor-White.png", "wash": (2, 22, 28)},
+    "tinted": {"layout": "tinted", "rule": True, "big": CREAM, "small": LIGHT, "frame": LIGHT + (120,),
+               "label_fg": CREAM, "rule_color": RUST, "mark": CREAM, "cross": "CFC-Cross_OneColor-White.png",
+               "wash": NAVY},
+    "words": {"layout": "words", "rule": True, "bg": (2, 52, 63), "big": CREAM, "small": LIGHT,
+              "frame": (200, 215, 215, 140), "label_fg": CREAM, "rule_color": RUST, "mark": CREAM,
+              "cross": "CFC-Cross_OneColor-White.png"},
+    "gold": {"bg": (8, 88, 84), "bands": [(6, 80, 77), (12, 97, 92)], "big": GOLD, "small": CREAM, "rule": True,
+             "frame": GOLD + (230,), "double_frame": True, "label_fg": CREAM, "rule_color": GOLD,
+             "mark": CREAM, "cross": "CFC-Cross_OneColor-White.png"},
 }
+
+# Shown in the thumbnail editor's design list, in this order.
+THUMB_DESIGNS = [("cinema", "Cinematic, title along the bottom"), ("dark", "Navy, speaker cut out"), ("light", "Light, speaker cut out"),
+                 ("red", "Red, speaker cut out"), ("photo", "Stage photo, title on the left"),
+                 ("split", "Light blue panel and photo"),
+                 ("mono", "Black and gold, black-and-white speaker"), ("sand", "Warm sand, speaker cut out"),
+                 ("cinema_cfc", "Cinematic, CFC slide style"), ("tinted", "Navy-tinted stage, speaker in colour"),
+                 ("words", "Navy, words only (like the event slides)"), ("gold", "Teal and gold, speaker cut out")]
 
 FONT_DIR = config.ROOT / "fonts"
 _FONTS = {
@@ -452,6 +496,31 @@ def _label(canvas, text: str, x: int, y: int, size: int, theme: dict, align_cent
     d.text((x + pad_x - b[0], y + pad_y - b[1]), text, font=f, fill=theme["label_fg"])
 
 
+def _rule_label(canvas, text: str, x: int, y: int, size: int, theme: dict, rule_w: int,
+                align_center: int | None = None) -> int:
+    """CFC slide style: a short rule, then the text in the sans underneath. Returns the bottom."""
+    from PIL import ImageDraw
+    d = ImageDraw.Draw(canvas)
+    if align_center is not None:
+        x = align_center - rule_w // 2
+    d.rectangle((x, y, x + rule_w, y + max(3, size // 6)), fill=theme["rule_color"])
+    f = _font("label", size)
+    b = d.textbbox((0, 0), text, font=f)
+    tx = x if align_center is None else align_center - (b[2] - b[0]) // 2
+    ty = y + max(3, size // 6) + int(size * 0.75)
+    d.text((tx - b[0], ty - b[1]), text, font=f, fill=theme["label_fg"])
+    return ty + b[3] - b[1]
+
+
+def _passage(canvas, text: str, x: int, y: int, size: int, theme: dict, align_center: int | None = None,
+             rule_w: int = 300) -> None:
+    """The small line under the title: a boxed label, or the rule-and-text of the slide styles."""
+    if theme.get("rule"):
+        _rule_label(canvas, text, x, y, size, theme, rule_w, align_center)
+    else:
+        _label(canvas, text.upper(), x, y, size, theme, align_center)
+
+
 def _frame_and_person(video: str, start: float, end: float, at: float | None, step: float):
     if at is not None:
         # The paused frame itself; if the face isn't clear there, the clearest within a second.
@@ -459,7 +528,8 @@ def _frame_and_person(video: str, start: float, end: float, at: float | None, st
         if not found:
             raise RuntimeError("No clear view of the speaker's face was found.")
         _, img, face = found
-        return cutout(img, face)
+        person, frac = cutout(img, face)
+        return person, frac, img, face
     # Let the app choose: cut the speaker out of the best few frames and keep the cleanest,
     # so a frame where a guitar or stand is stuck to the speaker loses to one where it isn't.
     best = None
@@ -467,37 +537,125 @@ def _frame_and_person(video: str, start: float, end: float, at: float | None, st
         person, frac, junk = cutout(img, face, with_junk=True)
         final = score * max(0.1, 1 - 2.5 * junk)
         if best is None or final > best[0]:
-            best = (final, person, frac)
+            best = (final, person, frac, img, face)
     if best is None:
         raise RuntimeError("No clear view of the speaker's face was found.")
-    return best[1], best[2]
+    return best[1:]
 
 
 # --- the two layouts ---------------------------------------------------------------
 
+def _photo(img, face, size, face_x: float, zoom: float, face_y: float = 0.22):
+    """The original video frame, zoomed and cropped to `size` so the speaker's face sits
+    at face_x across and face_y down (as far as the frame allows)."""
+    from PIL import Image, ImageEnhance
+    W, H = size
+    s = max(W / img.width, H / img.height) * zoom
+    big = img.convert("RGB").resize((int(img.width * s), int(img.height * s)), Image.LANCZOS)
+    fx, fy, fw, fh = (v * s for v in face)
+    x0 = int(min(max(fx + fw / 2 - face_x * W, 0), big.width - W))
+    y0 = int(min(max(fy - face_y * H, 0), big.height - H))
+    out = big.crop((x0, y0, x0 + W, y0 + H))
+    out = ImageEnhance.Contrast(out).enhance(1.08)
+    return ImageEnhance.Color(out).enhance(1.1).convert("RGBA")
+
+
+def _wash(canvas, color, stops: list[tuple[float, int]], axis: str) -> None:
+    """A colour gradient over the canvas so the title reads over the photo."""
+    from PIL import Image
+    W, H = canvas.size
+    xs, alphas = zip(*stops)
+    n = W if axis == "x" else H
+    a = np.interp(np.linspace(0, 1, n), xs, alphas)
+    ramp = np.tile(a, (H, 1)) if axis == "x" else np.tile(a[:, None], (1, W))
+    layer = Image.new("RGBA", (W, H), tuple(color) + (0,))
+    layer.putalpha(Image.fromarray(ramp.astype(np.uint8)))
+    canvas.alpha_composite(layer)
+
+
+def _duotone(img, dark, light):
+    """A photo in two colours (shadows `dark`, highlights `light`), like the Prayer Walk slide."""
+    from PIL import ImageOps
+    g = ImageOps.autocontrast(ImageOps.grayscale(img.convert("RGB")), cutoff=1)
+    return ImageOps.colorize(g, dark, light).convert("RGBA")
+
+
+def _gray(person):
+    from PIL import ImageOps
+    g = ImageOps.grayscale(person.convert("RGB"))
+    g = ImageOps.autocontrast(g, cutoff=1).convert("RGBA")
+    g.putalpha(person.getchannel("A"))
+    return g
+
+
 def sermon_thumbnail(video: str, title_lines: list[tuple[str, str]], label: str, out: Path,
                      start: float = 0, end: float = 0, at: float | None = None, theme: str = "dark",
                      series_art: Path | None = None) -> Path:
-    """1280x720 YouTube thumbnail: title stacked on the left, speaker on the right.
+    """1280x720 YouTube thumbnail in one of the THUMB_DESIGNS.
 
     With `series_art` (the sermon series cover image) that artwork is the background,
-    darkened behind the title so it stays readable.
+    darkened behind the title so it stays readable, and the speaker is cut out on the right.
     """
+    from PIL import Image, ImageDraw, ImageFilter
     W, H = 1280, 720
-    if series_art:
-        t = THEMES["dark"]
-        canvas = _series_background(series_art, (W, H), [(0, 235), (0.45, 210), (0.68, 90), (1, 40)], "x")
-    else:
-        t = THEMES[theme]
-        canvas = _background((W, H), t)
-    person, face_frac = _frame_and_person(video, start, end, at, step=10)
-    _place_person(canvas, person, int(H * 0.90), int(W * 0.73), H, face_frac)
-    bottom = _title(canvas, title_lines, (78, 120, 640, 560), t)
-    _label(canvas, label.upper(), 78, bottom + 26, 28, t)
-    _frame(canvas, t, 16, 3)
-    mark = _cross(84, t)
+    t = THEMES["dark"] if series_art else THEMES.get(theme, THEMES["dark"])
+    layout = "cutout" if series_art else t.get("layout", "cutout")
+    if layout != "words":
+        person, face_frac, img, face = _frame_and_person(video, start, end, at, step=10)
+    mark_at, mark_h = None, 84
+    if layout == "photo":  # the stage shot itself, darkened on the left under the title
+        canvas = _photo(img, face, (W, H), face_x=0.70, zoom=1.3)
+        _wash(canvas, t["wash"], [(0, 235), (0.38, 200), (0.58, 60), (0.75, 0), (1, 0)], "x")
+        _wash(canvas, t["wash"], [(0, 0), (0.7, 0), (1, 120)], "y")
+        bottom = _title(canvas, title_lines, (78, 130, 640, 560), t)
+        _passage(canvas, label, 78, bottom + 26, 28, t)
+    elif layout == "split":  # a flat panel for the words, the stage shot beside it
+        canvas = Image.new("RGBA", (W, H), t["bg"] + (255,))
+        pw = int(W * 0.48)
+        canvas.alpha_composite(_photo(img, face, (W - pw, H), face_x=0.5, zoom=1.35), (pw, 0))
+        ImageDraw.Draw(canvas).rectangle((pw - 10, 0, pw, H), fill=RED + (255,))
+        bottom = _title(canvas, title_lines, (64, 150, pw - 60, 540), t)
+        _passage(canvas, label, 64, bottom + 26, 26, t)
+    elif layout == "cinema":  # full-bleed stage shot, words big along the bottom
+        canvas = _photo(img, face, (W, H), face_x=0.5, zoom=1.3, face_y=0.12)
+        if t.get("rule"):  # room under the title for the rule and the passage
+            _wash(canvas, t["wash"], [(0, 80), (0.28, 0), (0.42, 40), (0.62, 200), (1, 250)], "y")
+            bottom = _title(canvas, title_lines, (90, 385, W - 90, 595), t, align="center")
+            _passage(canvas, label, 0, bottom + 24, 26, t, align_center=W // 2, rule_w=240)
+        else:
+            _wash(canvas, t["wash"], [(0, 70), (0.3, 0), (0.45, 30), (0.68, 190), (1, 245)], "y")
+            bottom = _title(canvas, title_lines, (90, 440, W - 90, 640), t, align="center")
+            _passage(canvas, label, 0, min(bottom + 18, H - 60), 24, t, align_center=W // 2)
+        mark_at, mark_h = "left", 64
+    elif layout == "words":  # like CFC's event slides: just the words, centred
+        canvas = _background((W, H), {**t, "bands": [t["bg"], t["bg"]]})
+        bottom = _title(canvas, title_lines, (130, 150, W - 130, 470), t, align="center")
+        _passage(canvas, label, 0, bottom + 40, 32, t, align_center=W // 2, rule_w=420)
+        mark_at = "center"
+    elif layout == "tinted":  # the stage washed navy, like the Prayer Walk slide, speaker in colour
+        # Blurred to soft stage light, so the speaker in the photo doesn't echo the cut-out.
+        stage = _photo(img, face, (W, H), face_x=0.73, zoom=1.15).filter(ImageFilter.GaussianBlur(38))
+        canvas = _duotone(stage, (2, 26, 33), (120, 165, 170))
+        _wash(canvas, t["wash"], [(0, 170), (0.5, 120), (1, 70)], "x")
+        _place_person(canvas, person, int(H * 0.90), int(W * 0.73), H, face_frac)
+        bottom = _title(canvas, title_lines, (78, 130, 640, 540), t)
+        _passage(canvas, label, 78, bottom + 30, 30, t, rule_w=260)
+    else:  # the speaker cut out on the right, over a designed background
+        if series_art:
+            canvas = _series_background(series_art, (W, H), [(0, 235), (0.45, 210), (0.68, 90), (1, 40)], "x")
+        else:
+            canvas = _background((W, H), t)
+        _place_person(canvas, _gray(person) if t.get("gray") else person, int(H * 0.90), int(W * 0.73), H,
+                      face_frac)
+        bottom = _title(canvas, title_lines, (78, 120, 640, 560), t)
+        _passage(canvas, label, 78, bottom + 26, 28, t, rule_w=260)
+    _frame(canvas, t, 28 if t.get("rule") else 16, 2 if t.get("rule") else 3)
+    if t.get("double_frame"):
+        _frame(canvas, t, 38, 1)
+    mark = _cross(mark_h, t)
     if mark:
-        canvas.alpha_composite(mark, (W - mark.width - 40, 36))
+        pos = {"left": (48, 44), "center": ((W - mark.width) // 2, 52)}.get(mark_at, (W - mark.width - 48, 44))
+        canvas.alpha_composite(mark, pos)
     out.parent.mkdir(parents=True, exist_ok=True)
     canvas.convert("RGB").save(out, quality=93)
     return out
@@ -511,9 +669,11 @@ def clip_cover(video: str, start: float, end: float, title_lines: list[tuple[str
         t = THEMES["dark"]
         canvas = _series_background(series_art, (W, H), [(0, 130), (0.15, 220), (0.45, 220), (0.7, 90), (1, 60)], "y")
     else:
-        t = THEMES[theme]
+        t = THEMES.get(theme, THEMES["dark"])
+        if t.get("layout"):  # photo layouts are for the 16:9 thumbnail only
+            t = THEMES["dark"]
         canvas = _background((W, H), t)
-    person, face_frac = _frame_and_person(video, start, end, at, step=1.5)
+    person, face_frac, _, _ = _frame_and_person(video, start, end, at, step=1.5)
     _place_person(canvas, person, int(H * 0.56), W // 2, H, face_frac)
     bottom = _title(canvas, title_lines, (100, 330, W - 100, 800), t, align="center")
     _label(canvas, label.upper(), 0, bottom + 30, 34, t, align_center=W // 2)

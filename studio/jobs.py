@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import io
 import queue
+import re
 import shutil
 import sys
 import threading
@@ -24,7 +25,7 @@ import traceback
 from pathlib import Path
 
 from . import ai, config, db, progress
-from .util import StudioError, read_json
+from .util import StudioError, read_json, slugify
 
 ACTIVE = {"queued", "downloading", "transcribing", "selecting", "waiting", "cutting", "rendering"}
 
@@ -162,6 +163,9 @@ def _process(vid: int) -> None:
     if v["mode"] == "sermon":
         _sermon(vid, v, video, transcript)
         return
+    if v["mode"] == "pack":
+        _pack(vid, v, video, transcript)
+        return
 
     wide = v["mode"] == "highlights"
     kind = "highlight" if wide else "short"
@@ -221,6 +225,173 @@ def _sermon(vid: int, v: dict, video, transcript: dict) -> None:
     _set_stage(vid, "ready", "Ready for review")
 
 
+# --- weekly content pack ------------------------------------------------------------
+
+PACK_KINDS = ("pack_reel", "pack_long")
+
+
+def _passage(v: dict) -> str:
+    name = v.get("name") or ""
+    return name if _PASSAGE.match(name) else ""
+
+
+def _pack(vid: int, v: dict, video, transcript: dict) -> None:
+    from . import pack as P
+    pk = v.get("pack") or {}
+    regen = pk.get("regen")
+    if regen:
+        _set_stage(vid, "selecting", f"Choosing a new {P.LABELS[regen].lower()}")
+        _pack_regen(vid, v, video, transcript, regen)
+    elif v["reselect"] or not pk.get("quote"):
+        _set_stage(vid, "selecting", "Choosing the week's posts")
+        data = P.ask_pack(v, video, transcript, _passage(v))
+        _set_stage(vid, "cutting", "Cleaning up the cuts")
+        _pack_store(vid, v, video, transcript, data)
+    db.update_video(vid, reselect=0)
+
+    todo = [c for c in db.clips_for(vid) if c["kind"] in PACK_KINDS and c["status"] != "rejected"
+            and (c["render"] != "ready" or not c["file"] or not (video.workdir / "clips" / c["file"]).exists())]
+    if todo:
+        _set_stage(vid, "rendering", f"Rendering {len(todo)} video{'s' if len(todo) > 1 else ''}")
+        for k, c in enumerate(todo):
+            progress.update(k / len(todo))
+            _render_one(video, transcript, c, total=len(todo))
+    if any(((db.get_video(vid).get("pack") or {}).get(a) or {}).get("state") != "ready" for a in ("quote", "carousel")):
+        enqueue_pack_gfx(vid)
+    _set_stage(vid, "ready", "Ready for review")
+
+
+def _cleaned(moment: dict, transcript: dict, wide: bool) -> dict | None:
+    from .cut import clean_cuts
+    lo, hi = ((config.HIGHLIGHT_MIN_SECONDS, config.HIGHLIGHT_MAX_SECONDS) if wide
+              else (config.CLIP_MIN_SECONDS, config.CLIP_MAX_SECONDS))
+    out = clean_cuts([{**moment, "score": 10}], transcript, lo, hi)
+    return out[0] if out else None
+
+
+def _moment(pick: dict) -> dict:
+    return {"start_sentence": pick["start_sentence"], "end_sentence": pick["end_sentence"],
+            "hook_title": (pick.get("hook_title") or pick.get("title") or "").strip(),
+            "emphasis_words": pick.get("emphasis_words") or [], "reason": (pick.get("reason") or "").strip()}
+
+
+def _clip_row(c: dict, kind: str, n: int) -> dict:
+    return {**{k: c[k] for k in ("start", "end", "hook_title", "emphasis_words", "reason") if k in c},
+            "n": n, "kind": kind, "score": None, "status": "pending", "render": "queued", "file": None, "version": 0}
+
+
+def _graphic(asset: str, pick: dict, old: dict, transcript: dict) -> dict:
+    base = {"status": "pending", "state": "queued", "error": None, "version": old.get("version", 0),
+            "file": old.get("file"), "files": old.get("files", [])}
+    if asset == "quote":
+        i = pick["sentence"]
+        return {**base, "text": pick["text"].strip().strip('"“”'), "sentence": i,
+                "at": transcript["sentences"][i]["s"]}
+    return {**base, "title": pick["title"].strip(), "points": [
+        {"heading": p["heading"].strip(), "one_line": p["one_line"].strip()} for p in pick["points"]]}
+
+
+def _pack_store(vid: int, v: dict, video, transcript: dict, data: dict) -> None:
+    reels = []
+    for k, r in enumerate(data["reels"][:2], 1):
+        c = _cleaned(_moment(r), transcript, wide=False)
+        if c:
+            reels.append(_clip_row(c, "pack_reel", len(reels) + 1))
+        else:
+            print(f"  Reel {k} couldn't be used once cleaned up. Use Regenerate on the review screen.")
+    long = _cleaned(_moment(data["long_clip"]), transcript, wide=True)
+    if not long:
+        print("  The long clip couldn't be used once cleaned up. Use Regenerate on the review screen.")
+    _remove_clip_files(video, [c for c in db.clips_for(vid) if c["kind"] in PACK_KINDS])
+    db.replace_clips(vid, reels, "pack_reel")
+    db.replace_clips(vid, [_clip_row(long, "pack_long", 1)] if long else [], "pack_long")
+    old = v.get("pack") or {}
+    db.update_video(vid, pack={
+        "quote": _graphic("quote", data["quote"], old.get("quote") or {}, transcript),
+        "carousel": _graphic("carousel", data["carousel"], old.get("carousel") or {}, transcript),
+        "captions": dict(data["captions"]), "regen": None, "export": None})
+
+
+def _pack_regen(vid: int, v: dict, video, transcript: dict, asset: str) -> None:
+    from . import pack as P
+    clips = [c for c in db.clips_for(vid) if c["kind"] in PACK_KINDS]
+    sentences = transcript["sentences"]
+
+    def sentence_range(c: dict) -> tuple[int, int]:
+        inside = [x["i"] for x in sentences if x["e"] > c["start"] + 0.2 and x["s"] < c["end"] - 0.2]
+        return (inside[0], inside[-1]) if inside else (-1, -1)
+
+    kind, n = ("pack_long", 1) if asset == "long" else ("pack_reel", int(asset[-1])) if asset.startswith("reel") else (None, 0)
+    avoid = [sentence_range(c) for c in clips if c["kind"] == "pack_reel" and not (c["kind"] == kind and c["n"] == n)]
+    pick, caption = P.ask_one(asset, v, video, transcript, _passage(v),
+                              {"describe": P.describe(asset, v, clips), "avoid": avoid})
+    pk = {**(db.get_video(vid).get("pack") or {})}
+    pk["captions"] = {**(pk.get("captions") or {}), asset: caption}
+    if kind:
+        c = _cleaned(_moment(pick), transcript, wide=kind == "pack_long")
+        if not c:
+            raise StudioError("Claude's new pick ran into music or was too short once cleaned up. Try Regenerate again.")
+        row = _clip_row(c, kind, n)
+        mine = next((x for x in clips if x["kind"] == kind and x["n"] == n), None)
+        if mine:
+            _remove_clip_files(video, [mine])
+            db.update_clip(mine["id"], **{k: row[k] for k in ("start", "end", "hook_title", "emphasis_words", "reason",
+                                                              "status", "render", "file", "version")},
+                           cover=None, error=None)
+        else:
+            others = [x for x in clips if x["kind"] == kind]
+            db.replace_clips(vid, others + [row], kind)
+    else:
+        pk[asset] = _graphic(asset, pick, pk.get(asset) or {}, transcript)
+    pk["regen"] = None
+    db.update_video(vid, pack=pk)
+
+
+def _make_pack_gfx(vid: int) -> None:
+    """Make the quote image and the carousel slides that are waiting to be made."""
+    from . import graphics, pack as P
+    for asset in ("quote", "carousel"):
+        v = db.get_video(vid)
+        if not v or not v.get("pack"):
+            return
+        g = (v["pack"].get(asset) or {})
+        if not g or g.get("state") not in ("queued", "making", None):
+            continue
+        used = {**g}
+        pk = {**v["pack"], asset: {**g, "state": "making", "error": None}}
+        db.update_video(vid, pack=pk)
+        video = _video_obj(v)
+        out_dir = video.workdir / "pack"
+        stem = P.stem(v)
+        result: dict
+        try:
+            if asset == "quote":
+                print("  Making the quote graphic")
+                f = graphics.make_quote(g["text"], _passage(v), out_dir / f"{stem}_quote.png")
+                result = {"state": "ready", "file": f.name, "error": None}
+            else:
+                print(f"  Making the carousel ({len(g['points']) + 2} slides)")
+                files = graphics.make_carousel(g["title"], g["points"], _passage(v), P.settings(), out_dir,
+                                               f"{stem}_carousel")
+                names = [f.name for f in files]
+                for old in g.get("files") or []:
+                    if old not in names:
+                        (out_dir / old).unlink(missing_ok=True)
+                result = {"state": "ready", "files": names, "error": None}
+        except Exception as e:
+            print(f"  The {asset} failed: {e}")
+            result = {"state": "failed", "error": f"Couldn't make it: {e}"}
+        now_pk = {**(db.get_video(vid).get("pack") or {})}
+        now = {**(now_pk.get(asset) or {})}
+        same = all(now.get(k) == used.get(k) for k in ("text", "title", "points"))
+        if "file" in result or "files" in result:
+            now.update({k: result[k] for k in ("file", "files") if k in result}, version=now.get("version", 0) + 1)
+        if same:
+            now.update(result)
+        now_pk[asset] = now
+        db.update_video(vid, pack=now_pk)
+
+
 def _music_warning(bounds: dict, transcript: dict) -> list:
     from .cut import music_overlap
     return music_overlap(bounds["start"], bounds["end"], transcript["music"], tolerance=3)
@@ -237,6 +408,8 @@ def _render_one(video, transcript: dict, c: dict, total: int | None = None) -> N
         return
     db.update_clip(c["id"], render="rendering", error=None)
     clip = {**c, "words": words[span[0]: span[1] + 1]}
+    if c.get("kind") in PACK_KINDS:
+        clip["name_title"] = (db.get_video(c["video_id"]) or {}).get("name")
     old_file = c.get("file")
     try:
         render_clip(video, clip, total=total)
@@ -271,16 +444,23 @@ def cover_settings(v: dict, c: dict) -> dict:
     return {**base, **(c.get("cover") or {})}
 
 
+# A scripture reference such as "Genesis 48-49", "Acts 8:26-40" or "1 Peter 2".
+_PASSAGE = re.compile(r"^(?:[1-3]\s)?[A-Z][a-z]+(?:\s(?:of\s)?[A-Z][a-z]+)?\s\d+(?::\d+)?(?:[-–]\d+(?::\d+)?)?$")
+
+
 def thumb_settings(v: dict) -> dict:
     from .thumbnails import split_title
     s = v.get("sermon") or {}
     title = (s.get("title") or v.get("title") or "").split("|")[0].strip()
     label = _default_label(v)
-    if ":" in title:  # "Hope for Advent: Jesus Is Coming Back" -> series label, then the title
+    ideas = [w for w in (s.get("thumbnail_words") or []) if w.strip()]
+    if ideas and _PASSAGE.match(title):  # titled by its passage: passage underneath, big idea on top
+        label, title = title, ideas[0]
+    elif ":" in title:  # "Hope for Advent: Jesus Is Coming Back" -> series label, then the title
         lead, title = (x.strip() for x in title.split(":", 1))
         if not v.get("series_id"):
             label = lead
-    base = {"lines": split_title(title), "label": label, "at": None, "theme": "dark",
+    base = {"lines": split_title(title), "label": label, "at": None, "theme": "cinema",
             "use_series": False, "state": None, "file": None, "version": 0, "error": None}
     return {**base, **(v.get("thumb") or {})}
 
@@ -298,13 +478,15 @@ def _make_cover(cid: int) -> None:
     src = str(Path(video.path).resolve())
     art = art if cov["use_series"] else None
     try:
-        if c.get("kind") == "highlight":  # a 16:9 YouTube thumbnail, like the full sermon's
-            name = f"{v['folder']}_highlight-{c['n']:02d}_thumbnail.jpg"
-            print(f"  Making the thumbnail for highlight {c['n']}")
+        if c.get("kind") in ("highlight", "pack_long"):  # a 16:9 YouTube thumbnail, like the full sermon's
+            part = "pack-long" if c["kind"] == "pack_long" else f"highlight-{c['n']:02d}"
+            name = f"{v['folder']}_{part}_thumbnail.jpg"
+            what = "the long clip" if c["kind"] == "pack_long" else f"highlight {c['n']}"
+            print(f"  Making the YouTube thumbnail for {what}")
             sermon_thumbnail(src, title_lines(cov["lines"]), cov["label"], video.workdir / "thumbnails" / name,
                              start=c["start"], end=c["end"], at=cov["at"], theme=cov["theme"], series_art=art)
         else:
-            name = f"{v['folder']}_{c['n']:02d}_cover.jpg"
+            name = f"{v['folder']}_{'pack-reel-' if c.get('kind') == 'pack_reel' else ''}{c['n']:02d}_cover.jpg"
             print(f"  Making the cover for clip {c['n']}")
             clip_cover(src, c["start"], c["end"], title_lines(cov["lines"]), cov["label"],
                        video.workdir / "thumbnails" / name, at=cov["at"], theme=cov["theme"], series_art=art)
@@ -346,7 +528,7 @@ def _make_thumb(vid: int) -> None:
     video = _video_obj(v)
     _, art = _series_art(v)
     s = v["sermon"]
-    name = f"{v['folder']}_sermon-thumbnail.jpg"
+    name = f"{v['date']}_{slugify(s.get('title') or v['title'] or v['folder'], 40)}_sermon-thumbnail.jpg"
     print("  Making the sermon's YouTube thumbnail")
     try:
         sermon_thumbnail(str(Path(video.path).resolve()), title_lines(th["lines"]), th["label"],
@@ -381,7 +563,8 @@ def rename_clip_files(v: dict, c: dict, hook_title: str) -> str:
     """Rename a clip's files to match a new hook title; returns the new file name."""
     from .render import clip_filename
     video = _video_obj(v)
-    new = clip_filename(video, {**c, "hook_title": hook_title})
+    named = {"name_title": v.get("name")} if c.get("kind") in PACK_KINDS else {}
+    new = clip_filename(video, {**c, **named, "hook_title": hook_title})
     folder = video.workdir / "clips"
     old_stem, new_stem = Path(c["file"]).stem, Path(new).stem
     if old_stem == new_stem:
@@ -447,6 +630,8 @@ def _render_task(kind: str, key: int) -> None:
         _make_cover(key)
     elif kind == "thumb":
         _make_thumb(key)
+    elif kind == "pack_gfx":
+        _make_pack_gfx(key)
     else:  # the full sermon, after a trim
         from .sermon import render_sermon
         v = db.get_video(key)
@@ -470,7 +655,7 @@ def _render_worker() -> None:
         kind, key = _render_q.get()
         with _waiting_lock:
             _waiting.discard((kind, key))  # a save from now on queues it again
-        vid = key if kind in ("sermon", "thumb") else (db.get_clip(key) or {}).get("video_id")
+        vid = key if kind in ("sermon", "thumb", "pack_gfx") else (db.get_clip(key) or {}).get("video_id")
         if vid is None:
             continue
         _local.video_id = vid
@@ -511,6 +696,10 @@ def enqueue_thumb(vid: int) -> None:
         _put_once(("thumb", vid))
 
 
+def enqueue_pack_gfx(vid: int) -> None:
+    _put_once(("pack_gfx", vid))
+
+
 def _put_once(task: tuple[str, int]) -> None:
     with _waiting_lock:
         if task in _waiting:
@@ -543,6 +732,9 @@ def start() -> None:
     for v in db.list_videos():
         if (v.get("thumb") or {}).get("state") in ("queued", "making"):
             enqueue_thumb(v["id"])
+        if v["status"] not in ACTIVE and any(((v.get("pack") or {}).get(a) or {}).get("state") in ("queued", "making")
+                                             for a in ("quote", "carousel")):
+            enqueue_pack_gfx(v["id"])
         for c in db.clips_for(v["id"]):
             if (c.get("cover") or {}).get("state") in ("queued", "making") and c["render"] == "ready":
                 enqueue_cover(c["id"])

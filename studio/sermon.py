@@ -96,7 +96,9 @@ def find_sermon(video: Video, transcript: dict, start: str | None = None, end: s
         return read_json(out_path)
     else:
         msg = (f"Service recording: \"{video.title}\" ({video.date}), {fmt_time(video.duration)} long.\n\n"
-               "Find the sermon. Transcript, one sentence per line as [number] (start-end) text:\n\n"
+               + (f"The first {fmt_time(transcript['skipped'])} (welcome and worship) were not transcribed.\n\n"
+                  if transcript.get("skipped") else "")
+               + "Find the sermon. Transcript, one sentence per line as [number] (start-end) text:\n\n"
                + transcript_lines(sentences))
         result, errs = ask_structured("sermon", SYSTEM, msg, SermonBounds, video.workdir,
                                       check=lambda r: _problems(r, sentences),
@@ -155,7 +157,8 @@ def write_srt(path: Path, words: list[dict], offset: float) -> None:
 def render_sermon(video: Video, transcript: dict, bounds: dict) -> Path:
     out_dir = video.workdir / "sermon"
     out_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"{video.date}_{slugify(video.title, 40)}_full-sermon"
+    # Named after the sermon's own title (the passage) when there is one, else the stream title.
+    stem = f"{video.date}_{slugify(bounds.get('title') or video.title, 40)}_full-sermon"
     start, end = bounds["start"], bounds["end"]
     duration = end - start
 

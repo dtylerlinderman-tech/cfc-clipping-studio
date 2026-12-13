@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -12,11 +13,12 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import ai, brand, config, db, ideas, jobs
-from .util import fmt_time, read_json, slugify
+from . import ai, brand, config, db, ideas, jobs, pack
+from .util import StudioError, fmt_time, read_json, slugify
 
 WEB_DIR = config.ROOT / "web"
-MODES = {"clip", "sermon", "highlights"}  # "captions" comes later in Phase 4
+MODES = {"clip", "sermon", "highlights", "pack"}  # "captions" comes later in Phase 4
+WIDE = ("highlight", "pack_long")
 TRIM_MIN, TRIM_MAX = 5.0, 180.0           # short clips
 HL_TRIM_MIN, HL_TRIM_MAX = 60.0, 720.0    # highlights
 WINDOW = 45.0  # seconds of transcript shown either side of a clip for trimming
@@ -80,12 +82,15 @@ def _window(transcript: dict, start: float, end: float) -> dict:
 
 # --- app info --------------------------------------------------------------------
 
+BOOT = str(time.time())  # changes on every restart, so open pages know to load the new screens
+
+
 @app.get("/api/info")
 def info() -> dict:
     return {"ai_mode": ai.mode(), "model": config.CLAUDE_MODEL, "media_dir": str(config.MEDIA_DIR),
             "clip_min": config.CLIP_MIN_SECONDS, "clip_max": config.CLIP_MAX_SECONDS,
             "hl_min": config.HIGHLIGHT_MIN_SECONDS, "hl_max": config.HIGHLIGHT_MAX_SECONDS,
-            "hl_count": config.HIGHLIGHT_COUNT}
+            "hl_count": config.HIGHLIGHT_COUNT, "boot": BOOT}
 
 
 # --- videos ----------------------------------------------------------------------
@@ -155,6 +160,12 @@ def get_video(vid: int) -> dict:
         c["cover"] = jobs.cover_settings(v, c)
         c["cover"]["suggest"] = ideas.cover_ideas(c, workdir, c["cover"]["lines"])
     v["thumb"] = jobs.thumb_settings(v) if v.get("sermon") else None
+    if v.get("pack"):
+        sett = pack.settings()
+        v["pack"]["days"] = sett["days"]
+        v["pack"]["order"] = pack.posting_order(sett["days"])
+        v["pack"]["dates"] = {a: (d.isoformat() if (d := pack.post_date(v.get("date"), sett["days"][a])) else None)
+                              for a in pack.ASSETS}
     if v["thumb"]:
         v["thumb"]["suggest"] = ideas.thumb_ideas(v, v["clips"], workdir, v["thumb"]["lines"])
     return v
@@ -221,8 +232,9 @@ def _apply_cover_edit(cur: dict, body: CoverEdit, lo: float, hi: float) -> dict:
             raise HTTPException(400, "That frame is outside this video.")
         new["at"] = body.at
     if "theme" in sent and body.theme is not None:
-        if body.theme not in ("dark", "light"):
-            raise HTTPException(400, "Pick dark or light.")
+        from .thumbnails import THEMES
+        if body.theme not in THEMES:
+            raise HTTPException(400, "Pick one of the designs in the list.")
         new["theme"] = body.theme
     if "use_series" in sent and body.use_series is not None:
         new["use_series"] = body.use_series
@@ -407,7 +419,7 @@ def clip_words(cid: int) -> dict:
     c = _clip_or_404(cid)
     v = _video_or_404(c["video_id"])
     t = _transcript(v)
-    pad = 120.0 if c.get("kind") == "highlight" else WINDOW
+    pad = 120.0 if c.get("kind") in WIDE else WINDOW
     return _window(t, max(0.0, c["start"] - pad), min(v["duration"] or 1e9, c["end"] + pad))
 
 
@@ -439,7 +451,7 @@ def edit_clip(cid: int, body: ClipEdit) -> dict:
         if span is None:
             raise HTTPException(400, "There are no words between those points.")
         start, end = pad_into_silence(t["words"], *span)
-        if c.get("kind") == "highlight":
+        if c.get("kind") in WIDE:
             if end - start < HL_TRIM_MIN:
                 raise HTTPException(400, f"A highlight must be at least {HL_TRIM_MIN / 60:.0f} minute.")
             if end - start > HL_TRIM_MAX:
@@ -475,6 +487,147 @@ def rerender_clip(cid: int) -> dict:
         raise HTTPException(409, "This clip is already rendering.")
     jobs.enqueue_clip_render(cid)
     return db.get_clip(cid)
+
+
+# --- weekly content pack -------------------------------------------------------------
+
+class PackPoint(BaseModel):
+    heading: str
+    one_line: str
+
+
+class PackEdit(BaseModel):
+    quote_text: str | None = None
+    quote_status: str | None = None
+    carousel_title: str | None = None
+    carousel_points: list[PackPoint] | None = None
+    carousel_status: str | None = None
+    captions: dict[str, str] | None = None
+
+
+def _pack_or_404(v: dict) -> dict:
+    if not v.get("pack"):
+        raise HTTPException(404, "This video has no weekly pack yet.")
+    return {k: (dict(x) if isinstance(x, dict) else x) for k, x in v["pack"].items()}
+
+
+@app.patch("/api/videos/{vid}/pack")
+def edit_pack(vid: int, body: PackEdit) -> dict:
+    v = _video_or_404(vid)
+    pk = _pack_or_404(v)
+    remake = False
+    for asset, st in (("quote", body.quote_status), ("carousel", body.carousel_status)):
+        if st is not None:
+            if st not in ("pending", "approved", "rejected"):
+                raise HTTPException(400, "Unknown status.")
+            pk[asset]["status"] = st
+    if body.quote_text is not None:
+        text = " ".join(body.quote_text.split()).strip('"“” ')
+        if not text:
+            raise HTTPException(400, "The quote can't be empty.")
+        if len(text.split()) > 40:
+            raise HTTPException(400, "Keep the quote to 40 words or fewer; it has to be read at a glance.")
+        if text != pk["quote"].get("text"):
+            pk["quote"].update(text=text, state="queued", error=None)
+            remake = True
+    if body.carousel_title is not None or body.carousel_points is not None:
+        car = pk["carousel"]
+        title = (body.carousel_title if body.carousel_title is not None else car.get("title", "")).strip()
+        points = ([{"heading": p.heading.strip(), "one_line": p.one_line.strip()} for p in body.carousel_points
+                   if p.heading.strip()] if body.carousel_points is not None else car.get("points", []))
+        if not title:
+            raise HTTPException(400, "The carousel needs a title.")
+        if not pack.POINTS_MIN - 1 <= len(points) <= pack.POINTS_MAX + 1:
+            raise HTTPException(400, f"Give the carousel {pack.POINTS_MIN - 1} to {pack.POINTS_MAX + 1} points.")
+        if title != car.get("title") or points != car.get("points"):
+            car.update(title=title, points=points, state="queued", error=None)
+            remake = True
+    if body.captions is not None:
+        pk["captions"] = {**(pk.get("captions") or {}),
+                          **{k: t.strip() for k, t in body.captions.items() if k in pack.ASSETS}}
+    db.update_video(vid, pack=pk)
+    if remake:
+        jobs.enqueue_pack_gfx(vid)
+    return get_video(vid)
+
+
+class PackRegen(BaseModel):
+    asset: str
+
+
+@app.post("/api/videos/{vid}/pack/regenerate")
+def regenerate_pack(vid: int, body: PackRegen) -> dict:
+    v = _video_or_404(vid)
+    pk = _pack_or_404(v)
+    if body.asset not in pack.ASSETS:
+        raise HTTPException(400, "Unknown post.")
+    if v["status"] in jobs.ACTIVE:
+        raise HTTPException(409, "This video is still being processed. Wait for it to finish.")
+    rendering = [c for c in db.clips_for(vid) if c["kind"] in jobs.PACK_KINDS and c["render"] in ("queued", "rendering")]
+    if rendering:
+        raise HTTPException(409, "A video in this pack is still rendering. Try again when it's done.")
+    pk["regen"] = body.asset
+    db.update_video(vid, pack=pk, mode="pack", status="queued", error=None, progress=None, reselect=0,
+                    detail="Queued")
+    jobs.enqueue(vid)
+    return {"ok": True}
+
+
+class PackSettings(BaseModel):
+    days: dict[str, str] | None = None
+    church: str | None = None
+    invite: str | None = None
+    times: str | None = None
+    web: str | None = None
+
+
+@app.get("/api/pack/settings")
+def get_pack_settings() -> dict:
+    return {**pack.settings(), "day_choices": list(pack.DAYS)}
+
+
+@app.put("/api/pack/settings")
+def save_pack_settings(body: PackSettings) -> dict:
+    before = pack.settings()
+    try:
+        after = pack.save_settings(body.model_dump(exclude_none=True))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    # The closing slide of every carousel shows these; remake the carousels that use them.
+    if any(before[k] != after[k] for k in ("church", "invite", "times", "web")):
+        for v in db.list_videos():
+            car = (v.get("pack") or {}).get("carousel")
+            if car and car.get("state") == "ready":
+                full = db.get_video(v["id"])
+                pk = {**full["pack"], "carousel": {**car, "state": "queued"}}
+                db.update_video(v["id"], pack=pk)
+                jobs.enqueue_pack_gfx(v["id"])
+    return {**after, "day_choices": list(pack.DAYS)}
+
+
+@app.post("/api/videos/{vid}/pack/export")
+def export_pack(vid: int) -> dict:
+    v = _video_or_404(vid)
+    pk = _pack_or_404(v)
+    try:
+        result = pack.export(v, db.clips_for(vid))
+    except StudioError as e:
+        raise HTTPException(400, str(e))
+    pk["export"] = result
+    db.update_video(vid, pack=pk)
+    return result
+
+
+@app.get("/api/videos/{vid}/pack/zip")
+def pack_zip(vid: int) -> FileResponse:
+    v = _video_or_404(vid)
+    ex = (v.get("pack") or {}).get("export")
+    folder = Path(ex["folder"]) if ex else None
+    if not folder or not folder.is_dir():
+        raise HTTPException(404, "Export the pack first.")
+    zpath = pack.EXPORT_DIR / f"{folder.name}.zip"
+    shutil.make_archive(str(zpath.with_suffix("")), "zip", folder)
+    return FileResponse(zpath, filename=zpath.name, media_type="application/zip")
 
 
 # --- full sermon -------------------------------------------------------------------

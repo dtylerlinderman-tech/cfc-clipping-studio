@@ -11,3 +11,4 @@ python-multipart>=0.0.9
 pillow>=10.0
 rembg[cpu]>=2.0
 fonttools>=4.50
+playwright>=1.45

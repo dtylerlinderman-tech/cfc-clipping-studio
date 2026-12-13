@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import sqlite3
 import threading
 from typing import Any
@@ -24,7 +25,7 @@ CREATE TABLE IF NOT EXISTS videos (
     folder      TEXT,                    -- media/<folder>/ once the video is in
     date        TEXT,
     duration    REAL,
-    mode        TEXT NOT NULL,           -- clip | sermon
+    mode        TEXT NOT NULL,           -- clip | sermon | highlights | pack
     status      TEXT NOT NULL,           -- queued, downloading, transcribing, selecting,
                                          -- waiting, cutting, rendering, ready, failed
     progress    REAL,                    -- 0-1 within the current stage, or NULL
@@ -63,6 +64,7 @@ CREATE TABLE IF NOT EXISTS clips (
     version         INTEGER NOT NULL DEFAULT 0,        -- bumps on each render (busts the player cache)
     error           TEXT,
     kind            TEXT NOT NULL DEFAULT 'short'      -- short (vertical clip) | highlight (wide passage)
+                                                       -- | pack_reel | pack_long (weekly pack videos)
 );
 """
 
@@ -90,12 +92,26 @@ def conn() -> sqlite3.Connection:
                 _conn.execute("ALTER TABLE videos ADD COLUMN series_id INTEGER REFERENCES series(id) ON DELETE SET NULL")
             if "thumb" not in cols:  # JSON: the sermon's YouTube thumbnail settings and state
                 _conn.execute("ALTER TABLE videos ADD COLUMN thumb TEXT")
+            if "pack" not in cols:  # JSON: the weekly pack's quote, carousel, captions and export
+                _conn.execute("ALTER TABLE videos ADD COLUMN pack TEXT")
             ccols = {r["name"] for r in _conn.execute("PRAGMA table_info(clips)")}
             if "cover" not in ccols:
                 _conn.execute("ALTER TABLE clips ADD COLUMN cover TEXT")  # JSON: the clip's cover
             if "kind" not in ccols:
                 _conn.execute("ALTER TABLE clips ADD COLUMN kind TEXT NOT NULL DEFAULT 'short'")
         return _conn
+
+
+_PASSAGE = re.compile(r"^(?:[1-3]\s)?[A-Z][a-z]+(?:\s(?:of\s)?[A-Z][a-z]+)?\s\d+(?::\d+)?(?:[-–]\d+(?::\d+)?)?$")
+
+
+def _passage_name(*titles: str) -> str | None:
+    """"Advent: Peace | Ephesians 2:11-22 | Christ Fellowship Church" -> "Ephesians 2:11-22"."""
+    for t in titles:
+        for part in re.split(r"\s*[|:–—]\s+|\s+-\s+", t):
+            if _PASSAGE.match(part.strip()):
+                return part.strip()
+    return next((t.strip() for t in titles if t and t.strip()), None)
 
 
 def _video(row: sqlite3.Row | None) -> dict | None:
@@ -105,6 +121,9 @@ def _video(row: sqlite3.Row | None) -> dict | None:
     d["ask"] = json.loads(d["ask"]) if d["ask"] else None
     d["sermon"] = json.loads(d["sermon"]) if d["sermon"] else None
     d["thumb"] = json.loads(d["thumb"]) if d.get("thumb") else None
+    d["pack"] = json.loads(d["pack"]) if d.get("pack") else None
+    # Shown in the Library: the passage preached, when the sermon title or stream title names one.
+    d["name"] = _passage_name(((d["sermon"] or {}).get("title") or ""), d["title"] or "")
     return d
 
 
@@ -118,7 +137,7 @@ def _clip(row: sqlite3.Row) -> dict:
 def _encode(fields: dict) -> dict:
     out = {}
     for k, v in fields.items():
-        out[k] = json.dumps(v, ensure_ascii=False) if k in ("ask", "sermon", "emphasis_words", "thumb", "cover") and v is not None else v
+        out[k] = json.dumps(v, ensure_ascii=False) if k in ("ask", "sermon", "emphasis_words", "thumb", "cover", "pack") and v is not None else v
     return out
 
 

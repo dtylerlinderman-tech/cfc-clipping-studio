@@ -17,6 +17,12 @@ MEDIA_DIR = Path(os.getenv("CLIPPING_MEDIA_DIR", ROOT / "media"))
 # accuracy on a laptop; "medium.en" is more accurate and about twice as slow.
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small.en")
 
+# Skip this many minutes at the start of a full service before transcribing: the
+# sermon has started 26-38 minutes in on recent services. Set 0 to transcribe it all.
+SKIP_INTRO_MINUTES = int(os.getenv("SKIP_INTRO_MINUTES", "20"))
+# Only recordings at least this long count as a full service.
+FULL_SERVICE_MINUTES = 60
+
 # Clip selection. The build plan calls for the Sonnet tier.
 CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
 
