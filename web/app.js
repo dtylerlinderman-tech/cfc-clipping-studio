@@ -1143,7 +1143,11 @@ class ClipCard {
   }
 
   preview() {
-    if (!this.words || !this.v.source_file) return;
+    if (!this.words) return;
+    if (!this.v.source_file) {
+      this.msg("The original video was deleted to save space, so there's nothing to preview. Save to re-render; it's downloaded again automatically.");
+      return;
+    }
     const s = this.words.words[this.a].s, e = this.words.words[this.b].e;
     const m = document.createElement("div");
     m.className = "modal";

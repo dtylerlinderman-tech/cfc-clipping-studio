@@ -152,7 +152,7 @@ def get_video(vid: int) -> dict:
     v["source_file"] = None
     if v["folder"]:
         meta = config.MEDIA_DIR / v["folder"] / "video.json"
-        if meta.exists():
+        if meta.exists() and Path(read_json(meta)["path"]).exists():  # gone once a YouTube download is tidied
             v["source_file"] = Path(read_json(meta)["path"]).name
     v["series"] = db.get_series(v["series_id"]) if v.get("series_id") else None
     workdir = config.MEDIA_DIR / (v["folder"] or "_none")

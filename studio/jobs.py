@@ -137,9 +137,35 @@ def cancel(vid: int) -> bool:
 
 # --- pipeline --------------------------------------------------------------------
 
-def _video_obj(v: dict):
-    from .ingest import Video
-    return Video(**read_json(config.MEDIA_DIR / v["folder"] / "video.json"))
+def _video_obj(v: dict, need_file: bool = False):
+    """The video's details; with need_file, a deleted YouTube download is fetched again."""
+    from .ingest import Video, ensure_source
+    video = Video(**read_json(config.MEDIA_DIR / v["folder"] / "video.json"))
+    return ensure_source(video) if need_file else video
+
+
+def _busy(v: dict) -> bool:
+    """Is anything for this video still waiting to be made from the video file?"""
+    making = ("queued", "making", "rendering")
+    if v["status"] in ACTIVE:
+        return True
+    if (v.get("sermon") or {}).get("render") in making or (v.get("thumb") or {}).get("state") in making:
+        return True
+    if any(((v.get("pack") or {}).get(a) or {}).get("state") in making for a in ("quote", "carousel")):
+        return True
+    return any(c["render"] in making or (c.get("cover") or {}).get("state") in making
+               for c in db.clips_for(v["id"]))
+
+
+def _tidy(vid: int) -> None:
+    """Once everything for a video is made, delete its YouTube download to save space."""
+    from .ingest import Video, drop_source
+    v = db.get_video(vid)
+    if not v or not v.get("folder") or v["status"] != "ready" or _busy(v):
+        return
+    meta = config.MEDIA_DIR / v["folder"] / "video.json"
+    if meta.exists():
+        drop_source(Video(**read_json(meta)))
 
 
 def _process(vid: int) -> None:
@@ -417,7 +443,8 @@ def _pack_photo(v: dict, video, asset: str, g: dict, out_dir: Path, stem: str) -
     for old in out_dir.glob(f"{stem}_{asset}_photo_*.jpg"):
         old.unlink(missing_ok=True)
     try:
-        return speaker_photo(str(Path(video.path).resolve()), start, end, out)
+        from .ingest import ensure_source
+        return speaker_photo(str(Path(ensure_source(video).path).resolve()), start, end, out)
     except Exception as e:
         print(f"  No speaker photo for the {asset} ({e}); using the plain background.")
         return None
@@ -504,11 +531,11 @@ def _make_cover(cid: int) -> None:
     v = db.get_video(c["video_id"])
     cov = cover_settings(v, c)
     db.update_clip(cid, cover={**cov, "state": "making", "error": None})
-    video = _video_obj(v)
     _, art = _series_art(v)
-    src = str(Path(video.path).resolve())
     art = art if cov["use_series"] else None
     try:
+        video = _video_obj(v, need_file=True)
+        src = str(Path(video.path).resolve())
         if c.get("kind") in ("highlight", "pack_long"):  # a 16:9 YouTube thumbnail, like the full sermon's
             part = "pack-long" if c["kind"] == "pack_long" else f"highlight-{c['n']:02d}"
             name = f"{v['folder']}_{part}_thumbnail.jpg"
@@ -556,12 +583,12 @@ def _make_thumb(vid: int) -> None:
         return
     th = thumb_settings(v)
     db.update_video(vid, thumb={**th, "state": "making", "error": None})
-    video = _video_obj(v)
     _, art = _series_art(v)
     s = v["sermon"]
     name = f"{v['date']}_{slugify(s.get('title') or v['title'] or v['folder'], 40)}_sermon-thumbnail.jpg"
     print("  Making the sermon's YouTube thumbnail")
     try:
+        video = _video_obj(v, need_file=True)
         sermon_thumbnail(str(Path(video.path).resolve()), title_lines(th["lines"]), th["label"],
                          video.workdir / "thumbnails" / name, start=s["start"], end=s["end"], at=th["at"],
                          theme=th["theme"], series_art=art if th["use_series"] else None)
@@ -642,6 +669,7 @@ def _pipeline_worker() -> None:
     while True:
         vid = _pipeline_q.get()
         _run(vid, _process, vid)
+        _put_once(("tidy", vid))  # after the covers and thumbnails queued behind it
 
 
 def _render_task(kind: str, key: int) -> None:
@@ -651,11 +679,12 @@ def _render_task(kind: str, key: int) -> None:
         if not c:
             return
         v = db.get_video(c["video_id"])
-        video = _video_obj(v)
         progress.update(0)
         try:
+            video = _video_obj(v, need_file=True)
             _render_one(video, transcribe(video), c)
         except StudioError as e:
+            db.update_clip(c["id"], render="failed", error=str(e))
             print(f"Clip {c['n']} failed: {e}")
     elif kind == "cover":
         _make_cover(key)
@@ -663,13 +692,15 @@ def _render_task(kind: str, key: int) -> None:
         _make_thumb(key)
     elif kind == "pack_gfx":
         _make_pack_gfx(key)
+    elif kind == "tidy":
+        pass  # the worker tidies after every task
     else:  # the full sermon, after a trim
         from .sermon import render_sermon
         v = db.get_video(key)
-        video = _video_obj(v)
         bounds = v["sermon"]
         db.update_video(key, sermon={**bounds, "render": "rendering"})
         try:
+            video = _video_obj(v, need_file=True)
             out = render_sermon(video, transcribe(video), bounds)
         except StudioError as e:
             db.update_video(key, sermon={**bounds, "render": "failed", "error": str(e)})
@@ -686,13 +717,14 @@ def _render_worker() -> None:
         kind, key = _render_q.get()
         with _waiting_lock:
             _waiting.discard((kind, key))  # a save from now on queues it again
-        vid = key if kind in ("sermon", "thumb", "pack_gfx") else (db.get_clip(key) or {}).get("video_id")
+        vid = key if kind in ("sermon", "thumb", "pack_gfx", "tidy") else (db.get_clip(key) or {}).get("video_id")
         if vid is None:
             continue
         _local.video_id = vid
         progress.set_hook(None)
         try:
             _render_task(kind, key)
+            _tidy(vid)
         except Exception:
             traceback.print_exc()
         finally:
@@ -769,6 +801,10 @@ def start() -> None:
         for c in db.clips_for(v["id"]):
             if (c.get("cover") or {}).get("state") in ("queued", "making") and c["render"] == "ready":
                 enqueue_cover(c["id"])
+    # Delete YouTube downloads of videos that are finished, after the work queued above.
+    for v in db.list_videos():
+        if v["status"] == "ready":
+            _put_once(("tidy", v["id"]))
 
 
 # --- results made with the command line --------------------------------------------

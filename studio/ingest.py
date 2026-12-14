@@ -40,8 +40,8 @@ def _find_existing(source: str) -> Video | None:
         return None
     for meta in config.MEDIA_DIR.glob("*/video.json"):
         data = read_json(meta)
-        if data.get("source") == source and Path(data.get("path", "")).exists():
-            return Video(**data)
+        if data.get("source") == source and (Path(data.get("path", "")).exists() or _is_url(source)):
+            return ensure_source(Video(**data))  # a deleted download is fetched again into the same folder
     return None
 
 
@@ -81,7 +81,7 @@ def _report_download(d: dict) -> None:
         progress.update(d.get("downloaded_bytes", 0) / total)
 
 
-def _download(url: str, title: str | None) -> Video:
+def _download(url: str, title: str | None, workdir: Path | None = None) -> Video:
     try:
         import yt_dlp
     except ImportError as e:  # pragma: no cover
@@ -98,8 +98,8 @@ def _download(url: str, title: str | None) -> Video:
     title = title or info.get("title") or "sermon"
     upload = info.get("release_date") or info.get("upload_date")
     date = dt.datetime.strptime(upload, "%Y%m%d").date().isoformat() if upload else dt.date.today().isoformat()
-    video_id = f"{date}_{slugify(title)}"
-    workdir = config.MEDIA_DIR / video_id
+    workdir = workdir or config.MEDIA_DIR / f"{date}_{slugify(title)}"
+    video_id = workdir.name
     workdir.mkdir(parents=True, exist_ok=True)
 
     opts = {
@@ -121,3 +121,43 @@ def _download(url: str, title: str | None) -> Video:
         raise StudioError("The download finished but no video file was saved.")
     path = files[0]
     return _save(Video(video_id, title, date, url, probe_duration(path), str(path)))
+
+
+# --- keeping disk space down ---------------------------------------------------------
+# A YouTube download is only needed while the clips, sermon and covers are being made.
+# Once they are done it is deleted; an edit made later downloads it again.
+
+def can_drop(video: Video) -> bool:
+    """Only a YouTube download can be got back; an uploaded file is kept."""
+    return _is_url(video.source)
+
+
+def drop_source(video: Video) -> bool:
+    """Delete the downloaded video to save space. Returns True if a file was deleted."""
+    p = Path(video.path)
+    if not can_drop(video) or not p.exists():
+        return False
+    size = p.stat().st_size
+    try:
+        p.unlink()
+    except OSError:  # still open (e.g. playing in the browser); tried again next time
+        return False
+    print(f"  Deleted the downloaded video to save space ({size / 1e9:.1f} GB). It is downloaded again if needed.")
+    return True
+
+
+def ensure_source(video: Video) -> Video:
+    """Make sure the video file is on disk, downloading it again if it was deleted."""
+    if Path(video.path).exists():
+        return video
+    if not can_drop(video):
+        raise StudioError(f"The original video file is missing: {video.path}")
+    print("  The original video was deleted to save space; downloading it again...")
+    try:
+        again = _download(video.source, video.title, video.workdir)
+    except StudioError:
+        raise
+    except Exception as e:
+        raise StudioError(f"Couldn't download the original video again: {e}") from e
+    video.path = again.path
+    return _save(video)

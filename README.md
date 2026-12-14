@@ -109,6 +109,12 @@ Clips land in `media/<date>_<sermon-title>/clips/`, named
 `YYYY-MM-DD_sermon-title_01_hook-title.mp4`, with a `clips.json` listing the hook title,
 reason and score of each.
 
+**Saving space** (web app): once a video's clips, sermon, covers and thumbnails are all made, the
+full YouTube download (`source.mp4`) is deleted; the transcript and everything made from it stay.
+A later trim, re-render, new cover frame or Run again downloads it once more on its own. Videos
+uploaded from a file keep their copy, since there is nowhere to get them back from. Videos
+already in the Library are tidied the next time the app starts.
+
 ## Set up (once)
 
 Needs Python 3.10+ and ffmpeg. On the Apple Silicon Mac:
