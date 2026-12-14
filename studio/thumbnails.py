@@ -48,7 +48,6 @@ THEMES = {
     "light": {"bg": PAPER, "bands": [PAPER_2, (210, 226, 226)], "big": NAVY, "small": RED,
               "frame": NAVY + (60,), "label_bg": NAVY, "label_fg": (255, 255, 255), "mark": NAVY,
              "cross": "CFC-Cross_FullColor-Dark.png"},
-    # The designs below are for the 16:9 YouTube thumbnail only; clip covers fall back to "dark".
     "red": {"bg": RED, "bands": [(166, 46, 39), (199, 70, 61)], "big": (255, 255, 255), "small": (255, 214, 205),
             "frame": (255, 255, 255, 80), "label_bg": NAVY, "label_fg": (255, 255, 255), "mark": (255, 255, 255),
             "cross": "CFC-Cross_OneColor-White.png"},
@@ -663,24 +662,61 @@ def sermon_thumbnail(video: str, title_lines: list[tuple[str, str]], label: str,
 
 def clip_cover(video: str, start: float, end: float, title_lines: list[tuple[str, str]], label: str,
                out: Path, at: float | None = None, theme: str = "dark", series_art: Path | None = None) -> Path:
-    """1080x1920 cover: title in the upper middle, speaker below it to the bottom edge."""
+    """1080x1920 cover in one of the THUMB_DESIGNS, laid out for a vertical frame."""
+    from PIL import Image, ImageDraw, ImageFilter
     W, H = 1080, 1920
-    if series_art:
-        t = THEMES["dark"]
-        canvas = _series_background(series_art, (W, H), [(0, 130), (0.15, 220), (0.45, 220), (0.7, 90), (1, 60)], "y")
-    else:
-        t = THEMES.get(theme, THEMES["dark"])
-        if t.get("layout"):  # photo layouts are for the 16:9 thumbnail only
-            t = THEMES["dark"]
-        canvas = _background((W, H), t)
-    person, face_frac, _, _ = _frame_and_person(video, start, end, at, step=1.5)
-    _place_person(canvas, person, int(H * 0.56), W // 2, H, face_frac)
-    bottom = _title(canvas, title_lines, (100, 330, W - 100, 800), t, align="center")
-    _label(canvas, label.upper(), 0, bottom + 30, 34, t, align_center=W // 2)
-    _frame(canvas, t, 22, 4)
-    mark = _cross(110, t)
+    t = THEMES["dark"] if series_art else THEMES.get(theme, THEMES["dark"])
+    layout = "cutout" if series_art else t.get("layout", "cutout")
+    if layout != "words":
+        person, face_frac, img, face = _frame_and_person(video, start, end, at, step=1.5)
+    mark_x, mark_y, mark_h = None, 170, 110
+    if layout == "cinema":  # full-height stage shot, the words big over the lower part
+        canvas = _photo(img, face, (W, H), face_x=0.5, zoom=1.1, face_y=0.2)
+        _wash(canvas, t.get("wash", (0, 0, 0)), [(0, 120), (0.14, 0), (0.48, 0), (0.66, 200), (1, 250)], "y")
+        bottom = _title(canvas, title_lines, (90, 1250, W - 90, 1620), t, align="center")
+        _passage(canvas, label, 0, bottom + 34, 34, t, align_center=W // 2, rule_w=260)
+        mark_x, mark_y, mark_h = 70, 70, 80  # in the corner, clear of the speaker's head
+    elif layout == "photo":  # the stage shot, darkened along the bottom, title on the left
+        canvas = _photo(img, face, (W, H), face_x=0.58, zoom=1.25, face_y=0.16)
+        _wash(canvas, t["wash"], [(0, 90), (0.12, 0), (0.45, 0), (0.62, 215), (1, 245)], "y")
+        bottom = _title(canvas, title_lines, (80, 1270, W - 140, 1640), t)
+        _passage(canvas, label, 80, bottom + 30, 34, t)
+        mark_x, mark_y, mark_h = 70, 70, 80
+    elif layout == "split":  # a flat panel for the words on top, the stage shot below
+        canvas = Image.new("RGBA", (W, H), t["bg"] + (255,))
+        ph = int(H * 0.54)
+        canvas.alpha_composite(_photo(img, face, (W, ph), face_x=0.5, zoom=1.2, face_y=0.25), (0, H - ph))
+        ImageDraw.Draw(canvas).rectangle((0, H - ph - 12, W, H - ph), fill=RED + (255,))
+        bottom = _title(canvas, title_lines, (90, 300, W - 90, H - ph - 170), t, align="center")
+        _passage(canvas, label, 0, bottom + 30, 34, t, align_center=W // 2)
+        mark_y, mark_h = 120, 90
+        t = {**t, "cross": "CFC-Cross_FullColor-Dark.png", "mark": NAVY}  # the cross sits on the light panel
+    elif layout == "words":  # like CFC's event slides: just the words, centred
+        canvas = _background((W, H), {**t, "bands": [t["bg"], t["bg"]]})
+        bottom = _title(canvas, title_lines, (110, 620, W - 110, 1180), t, align="center")
+        _passage(canvas, label, 0, bottom + 50, 38, t, align_center=W // 2, rule_w=380)
+        mark_y = 380
+    elif layout == "tinted":  # the stage washed navy, the speaker in colour in front
+        stage = _photo(img, face, (W, H), face_x=0.5, zoom=1.1, face_y=0.3).filter(ImageFilter.GaussianBlur(40))
+        canvas = _duotone(stage, (2, 26, 33), (120, 165, 170))
+        _wash(canvas, t["wash"], [(0, 200), (0.4, 120), (1, 60)], "y")
+        _place_person(canvas, person, int(H * 0.56), W // 2, H, face_frac)
+        bottom = _title(canvas, title_lines, (100, 330, W - 100, 780), t, align="center")
+        _passage(canvas, label, 0, bottom + 34, 34, t, align_center=W // 2, rule_w=260)
+    else:  # title in the upper middle, the speaker cut out below it to the bottom edge
+        if series_art:
+            canvas = _series_background(series_art, (W, H), [(0, 130), (0.15, 220), (0.45, 220), (0.7, 90), (1, 60)], "y")
+        else:
+            canvas = _background((W, H), t)
+        _place_person(canvas, _gray(person) if t.get("gray") else person, int(H * 0.56), W // 2, H, face_frac)
+        bottom = _title(canvas, title_lines, (100, 330, W - 100, 800), t, align="center")
+        _passage(canvas, label, 0, bottom + 30, 34, t, align_center=W // 2, rule_w=260)
+    _frame(canvas, t, 34 if t.get("rule") else 22, 3 if t.get("rule") else 4)
+    if t.get("double_frame"):
+        _frame(canvas, t, 48, 1)
+    mark = _cross(mark_h, t)
     if mark:
-        canvas.alpha_composite(mark, ((W - mark.width) // 2, 170))
+        canvas.alpha_composite(mark, ((W - mark.width) // 2 if mark_x is None else mark_x, mark_y))
     out.parent.mkdir(parents=True, exist_ok=True)
     canvas.convert("RGB").save(out, quality=93)
     return out
@@ -720,3 +756,16 @@ def title_lines(lines: list[str]) -> list[tuple[str, str]]:
     if len(lines) <= 1:
         return [(x, "l") for x in lines]
     return [(lines[0], "s")] + [(x, "l") for x in lines[1:]]
+
+
+def speaker_photo(video: str, start: float, end: float, out: Path, size=(1080, 1350)) -> Path:
+    """A clear frame of the speaker between start and end, cropped to `size` with the face
+    near the top: the background of the "photo" quote and carousel designs."""
+    found = best_frame(video, start, end, step=0.5 if end - start < 20 else 2.0)
+    if not found:
+        raise RuntimeError("No clear view of the speaker's face was found.")
+    _, img, face = found
+    pic = _photo(img, face, size, face_x=0.5, zoom=1.25, face_y=0.14)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    pic.convert("RGB").save(out, quality=90)
+    return out

@@ -125,12 +125,14 @@ const BRAND_FORM = [
     ["hook_seconds", "How long it shows", "range", { step: 0.5, unit: " s", needs: "hook_on" }],
     ["hook_position", "Height from the top", "range", { step: 1, unit: "%", needs: "hook_on" }],
   ]],
-  ["Logo", "A small mark in a corner of every clip.", [
+  ["Logo", "The CFC logo on every vertical clip: as an end card over the last seconds, or small in a corner the whole time. The preview shows how the end card looks.", [
     ["logo_on", "Show the logo", "check"],
+    ["logo_when", "When it shows", "when", { needs: "logo_on" }],
     ["logo_file", "Logo", "logo", { upload: true, needs: "logo_on" }],
     ["logo_width", "Width", "range", { step: 1, unit: "%", needs: "logo_on" }],
     ["logo_opacity", "Opacity", "range", { step: 5, unit: "%", needs: "logo_on" }],
-    ["logo_position", "Position", "position", { needs: "logo_on" }],
+    ["logo_end_seconds", "How long at the end", "range", { step: 0.5, unit: " s", needs: "logo_on", only: ["logo_when", "end"] }],
+    ["logo_position", "Corner", "position", { needs: "logo_on", only: ["logo_when", "always"] }],
   ]],
 ];
 const POSITION_LABELS = { "top-left": "Top left", "top-center": "Top centre", "top-right": "Top right", "bottom-left": "Bottom left", "bottom-right": "Bottom right" };
@@ -160,7 +162,7 @@ async function showBrand() {
     form.innerHTML = BRAND_FORM.map(([title, help, fields]) => `
       <div class="card brand-sec"><h2>${title}</h2><p class="small muted">${help}</p>
       ${fields.map(([key, label, type, o = {}]) => {
-        const off = o.needs && !kit[o.needs] ? " off" : "";
+        const off = (o.needs && !kit[o.needs]) || (o.only && kit[o.only[0]] !== o.only[1]) ? " off" : "";
         const v = kit[key];
         let input;
         if (type === "check") return `<label class="check${off}"><input type="checkbox" data-k="${key}" ${v ? "checked" : ""}> ${label}</label>`;
@@ -171,6 +173,7 @@ async function showBrand() {
         }
         if (type === "font") input = `<span class="row"><select data-k="${key}">${st.fonts.map(f => `<option value="${esc(f.file)}" ${f.file === v ? "selected" : ""}>${esc(f.label)}</option>`).join("")}</select><button data-up="font">Upload a font</button></span>`;
         if (type === "logo") input = `<div class="logos">${st.logos.map(l => `<button class="logo-pick ${l.file === v ? "on" : ""}" data-logo="${esc(l.file)}" title="${esc(l.label)}"><img src="${esc(l.url)}" alt=""><span>${esc(l.label)}</span></button>`).join("")}<button class="logo-pick add" data-up="logo"><span>+ Upload a PNG</span></button></div>`;
+        if (type === "when") input = `<select data-k="${key}">${[["end", "At the end, large in the middle"], ["always", "The whole clip, in a corner"]].map(([k, n]) => `<option value="${k}" ${k === v ? "selected" : ""}>${n}</option>`).join("")}</select>`;
         if (type === "position") input = `<select data-k="${key}">${st.positions.map(p => `<option value="${p}" ${p === v ? "selected" : ""}>${POSITION_LABELS[p]}</option>`).join("")}</select>`;
         const tag = type === "font" || type === "logo" ? "div" : "label";
         return `<${tag} class="bfield${off}"><span>${label}</span>${input}</${tag}>`;
@@ -218,7 +221,7 @@ async function showBrand() {
   });
   form.addEventListener("change", e => {
     const el = e.target;
-    if (el.tagName === "SELECT" && el.dataset.k) set(el.dataset.k, el.value);
+    if (el.tagName === "SELECT" && el.dataset.k) set(el.dataset.k, el.value, el.dataset.k === "logo_when");
   });
   form.addEventListener("click", e => {
     const pick = e.target.closest("[data-logo]");
@@ -446,7 +449,14 @@ async function showVideo(id) {
   catch (e) { view.innerHTML = `<div class="card error"><p>${esc(e.message)}</p><p><a href="#/library">Back to the Library</a></p></div>`; return; }
   view.innerHTML = `
     <p class="small"><a href="#/library">&larr; Library</a></p>
-    <div class="video-head"><div><h1 id="vtitle"></h1><div class="row small muted" id="vmeta"></div></div></div>
+    <div class="video-head"><div>
+      <div class="row title-row"><h1 id="vtitle"></h1><button class="link" id="vrename" title="Change the name shown in the Library and used in file names">Rename</button></div>
+      <form class="row rename" id="vrenameform" hidden>
+        <input type="text" id="vname" maxlength="80" placeholder="Name shown in the Library">
+        <button class="primary" type="submit">Save</button><button type="button" id="vrenamecancel">Cancel</button>
+        <span class="small muted">Leave it empty to use the passage again.</span><span class="msg" id="vrenamemsg"></span>
+      </form>
+      <div class="row small muted" id="vmeta"></div></div></div>
     <div id="status"></div>
     <div id="ask"></div>
     <div id="series"></div>
@@ -455,6 +465,22 @@ async function showVideo(id) {
     <div id="clips"></div>
     <div id="highlights"></div>`;
   const state = { askKey: null, clipCards: new Map(), hlCards: new Map(), sermonCard: null, pack: null };
+  const renameForm = $("#vrenameform"), titleRow = view.querySelector(".title-row");
+  const closeRename = () => { renameForm.hidden = true; titleRow.hidden = false; };
+  $("#vrename").onclick = () => {
+    $("#vname").value = $("#vtitle").textContent;
+    $("#vrenamemsg").textContent = "";
+    titleRow.hidden = true; renameForm.hidden = false; $("#vname").focus(); $("#vname").select();
+  };
+  $("#vrenamecancel").onclick = closeRename;
+  renameForm.onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const nv = await api(`/api/videos/${id}`, { method: "PATCH", json: { name: $("#vname").value } });
+      $("#vtitle").textContent = nv.name || nv.title || nv.source;
+      closeRename();
+    } catch (err) { $("#vrenamemsg").textContent = err.message; $("#vrenamemsg").className = "msg err"; }
+  };
   const draw = v => {
     $("#vtitle").textContent = v.name || v.title || v.source;
     $("#vmeta").innerHTML = [
@@ -489,7 +515,7 @@ async function showVideo(id) {
 // ---------- Cover / thumbnail editor ----------
 // One for each clip (a 9:16 cover) and one for the full sermon (a 16:9 YouTube
 // thumbnail). The image is made in the background; this shows it and its settings.
-// Keep in step with THUMB_DESIGNS in studio/thumbnails.py. Clip covers offer navy and light only.
+// Keep in step with THUMB_DESIGNS in studio/thumbnails.py. Covers and thumbnails offer them all.
 const THUMB_DESIGNS = [
   ["cinema", "Cinematic, title along the bottom"],
   ["dark", "Navy, speaker cut out"],
@@ -520,7 +546,7 @@ class CoverEditor {
           <label class="field">Small label underneath <span class="muted">(scripture or series)</span><input type="text" data-label maxlength="60"></label>
           <div class="row small">
             <label class="check-inline"><input type="checkbox" data-series> Use the series cover</label>
-            <select data-theme title="Design when the series cover isn't used">${(wide ? THUMB_DESIGNS : THUMB_DESIGNS.filter(([k]) => k === "dark" || k === "light")).map(([k, n]) => `<option value="${k}">${n}</option>`).join("")}</select>
+            <select data-theme title="Design when the series cover isn't used">${THUMB_DESIGNS.map(([k, n]) => `<option value="${k}">${n}</option>`).join("")}</select>
           </div>
           <div class="row small cover-frame"><span data-frame></span>
             <button data-pick title="Pause the video above on a good moment, then click">Use the frame the video is paused on</button>
@@ -1362,6 +1388,11 @@ class GfxCard {
     $("[data-fields]", el).addEventListener("input", () => { this.dirty = true; this.refresh(); });
   }
   get g() { return this.v.pack[this.asset] || {}; }
+  designHtml() {
+    const list = (this.v.pack.designs || {})[this.asset] || [];
+    return `<label class="field">Design <span class="muted">(new packs start with the last one picked)</span>
+      <select data-design>${list.map(([k, n]) => `<option value="${k}">${esc(n)}</option>`).join("")}</select></label>`;
+  }
   msg(text, err = false) { const m = $("[data-msg]", this.el); m.textContent = text; m.className = "msg" + (err ? " err" : ""); }
   refresh() { $("[data-save]", this.el).disabled = !this.dirty; $("[data-reset]", this.el).hidden = !this.dirty; }
   async setStatus(status) {
@@ -1407,10 +1438,10 @@ class GfxCard {
 class QuoteCard extends GfxCard {
   constructor(v) {
     super(v, "quote");
-    $("[data-fields]", this.el).innerHTML = `<label class="field">Quote <span class="muted">(the preacher's own words; at most 40)</span><textarea data-text rows="3"></textarea></label>`;
+    $("[data-fields]", this.el).innerHTML = this.designHtml() + `<label class="field">Quote <span class="muted">(the preacher's own words; at most 40)</span><textarea data-text rows="3"></textarea></label>`;
   }
-  fill() { $("[data-text]", this.el).value = this.g.text || ""; }
-  body() { return { quote_text: $("[data-text]", this.el).value }; }
+  fill() { $("[data-text]", this.el).value = this.g.text || ""; $("[data-design]", this.el).value = this.g.design || "navy"; }
+  body() { return { quote_text: $("[data-text]", this.el).value, quote_design: $("[data-design]", this.el).value }; }
   info() { $("[data-info]", this.el).textContent = this.g.at != null ? `Said at ${fmt(this.g.at)} in the video · 4:5 image` : "4:5 image"; }
 }
 
@@ -1418,7 +1449,7 @@ class CarouselCard extends GfxCard {
   constructor(v) {
     super(v, "carousel");
     const f = $("[data-fields]", this.el);
-    f.innerHTML = `<label class="field">Title slide<input type="text" data-title maxlength="80"></label>
+    f.innerHTML = this.designHtml() + `<label class="field">Title slide<input type="text" data-title maxlength="80"></label>
       <div data-points class="points"></div>
       <button data-add>+ Add a point</button>`;
     $("[data-add]", f).onclick = () => {
@@ -1442,10 +1473,11 @@ class CarouselCard extends GfxCard {
   }
   fill() {
     $("[data-title]", this.el).value = this.g.title || "";
+    $("[data-design]", this.el).value = this.g.design || "navy";
     $("[data-points]", this.el).innerHTML = (this.g.points || []).map((p, i) => this.pointHtml(p, i + 1)).join("");
   }
   body() {
-    return { carousel_title: $("[data-title]", this.el).value,
+    return { carousel_design: $("[data-design]", this.el).value, carousel_title: $("[data-title]", this.el).value,
       carousel_points: $$(".point", this.el).map(p => ({ heading: $("[data-h]", p).value, one_line: $("[data-l]", p).value })) };
   }
   info() { $("[data-info]", this.el).textContent = `${(this.g.points || []).length + 2} slides, 4:5 · title, one per point, then service times`; }

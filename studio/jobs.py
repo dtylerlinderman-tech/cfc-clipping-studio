@@ -231,7 +231,7 @@ PACK_KINDS = ("pack_reel", "pack_long")
 
 
 def _passage(v: dict) -> str:
-    name = v.get("name") or ""
+    name = v.get("passage_name") or v.get("name") or ""
     return name if _PASSAGE.match(name) else ""
 
 
@@ -281,8 +281,10 @@ def _clip_row(c: dict, kind: str, n: int) -> dict:
 
 
 def _graphic(asset: str, pick: dict, old: dict, transcript: dict) -> dict:
+    from . import pack as P
     base = {"status": "pending", "state": "queued", "error": None, "version": old.get("version", 0),
-            "file": old.get("file"), "files": old.get("files", [])}
+            "file": old.get("file"), "files": old.get("files", []),
+            "design": old.get("design") or P.settings()[f"{asset}_design"]}
     if asset == "quote":
         i = pick["sentence"]
         return {**base, "text": pick["text"].strip().strip('"“”'), "sentence": i,
@@ -365,14 +367,16 @@ def _make_pack_gfx(vid: int) -> None:
         stem = P.stem(v)
         result: dict
         try:
+            design = g.get("design") or "navy"
+            photo = _pack_photo(v, video, asset, g, out_dir, stem) if design == "photo" else None
             if asset == "quote":
                 print("  Making the quote graphic")
-                f = graphics.make_quote(g["text"], _passage(v), out_dir / f"{stem}_quote.png")
+                f = graphics.make_quote(g["text"], _passage(v), out_dir / f"{stem}_quote.png", design, photo)
                 result = {"state": "ready", "file": f.name, "error": None}
             else:
                 print(f"  Making the carousel ({len(g['points']) + 2} slides)")
                 files = graphics.make_carousel(g["title"], g["points"], _passage(v), P.settings(), out_dir,
-                                               f"{stem}_carousel")
+                                               f"{stem}_carousel", design, photo)
                 names = [f.name for f in files]
                 for old in g.get("files") or []:
                     if old not in names:
@@ -383,13 +387,40 @@ def _make_pack_gfx(vid: int) -> None:
             result = {"state": "failed", "error": f"Couldn't make it: {e}"}
         now_pk = {**(db.get_video(vid).get("pack") or {})}
         now = {**(now_pk.get(asset) or {})}
-        same = all(now.get(k) == used.get(k) for k in ("text", "title", "points"))
+        same = all(now.get(k) == used.get(k) for k in ("text", "title", "points", "design"))
         if "file" in result or "files" in result:
             now.update({k: result[k] for k in ("file", "files") if k in result}, version=now.get("version", 0) + 1)
         if same:
             now.update(result)
         now_pk[asset] = now
         db.update_video(vid, pack=now_pk)
+
+
+def _pack_photo(v: dict, video, asset: str, g: dict, out_dir: Path, stem: str) -> Path | None:
+    """The speaker photo behind the "photo" designs: for the quote, from the moment the
+    quote is said; for the carousel, from the long clip (or the quote)."""
+    from .thumbnails import speaker_photo
+    if asset == "quote" and g.get("at") is not None:
+        start, end = g["at"] - 1, g["at"] + 8
+    else:
+        long = next((c for c in db.clips_for(v["id"]) if c["kind"] == "pack_long"), None)
+        q = (v.get("pack") or {}).get("quote") or {}
+        if long:
+            start, end = long["start"], long["end"]
+        elif q.get("at") is not None:
+            start, end = q["at"] - 1, q["at"] + 8
+        else:
+            return None
+    out = out_dir / f"{stem}_{asset}_photo_{int(start)}.jpg"
+    if out.exists():
+        return out
+    for old in out_dir.glob(f"{stem}_{asset}_photo_*.jpg"):
+        old.unlink(missing_ok=True)
+    try:
+        return speaker_photo(str(Path(video.path).resolve()), start, end, out)
+    except Exception as e:
+        print(f"  No speaker photo for the {asset} ({e}); using the plain background.")
+        return None
 
 
 def _music_warning(bounds: dict, transcript: dict) -> list:

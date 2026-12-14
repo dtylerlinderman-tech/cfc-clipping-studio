@@ -163,6 +163,11 @@ def get_video(vid: int) -> dict:
     if v.get("pack"):
         sett = pack.settings()
         v["pack"]["days"] = sett["days"]
+        from .graphics import CAROUSEL_DESIGNS, QUOTE_DESIGNS
+        v["pack"]["designs"] = {"quote": QUOTE_DESIGNS, "carousel": CAROUSEL_DESIGNS}
+        for a in ("quote", "carousel"):
+            if v["pack"].get(a) is not None:
+                v["pack"][a].setdefault("design", "navy")
         v["pack"]["order"] = pack.posting_order(sett["days"])
         v["pack"]["dates"] = {a: (d.isoformat() if (d := pack.post_date(v.get("date"), sett["days"][a])) else None)
                               for a in pack.ASSETS}
@@ -172,17 +177,37 @@ def get_video(vid: int) -> dict:
 
 
 class VideoEdit(BaseModel):
-    series_id: int | None
+    series_id: int | None = None
+    name: str | None = None  # "" goes back to the name found in the video's title
 
 
 @app.patch("/api/videos/{vid}")
 def edit_video(vid: int, body: VideoEdit) -> dict:
     v = _video_or_404(vid)
-    sid = _series_for_new(body.series_id)
-    if sid != v.get("series_id"):
-        db.update_video(vid, series_id=sid)
-        _remake_series_art(vid)
+    sent = body.model_fields_set
+    if "series_id" in sent:
+        sid = _series_for_new(body.series_id)
+        if sid != v.get("series_id"):
+            db.update_video(vid, series_id=sid)
+            _remake_series_art(vid)
+    if "name" in sent:
+        name = " ".join((body.name or "").split())
+        if len(name) > 80:
+            raise HTTPException(400, "Keep the name under 80 letters.")
+        if name != (v.get("custom_name") or ""):
+            db.update_video(vid, custom_name=name or None)
+            _rename_pack_files(vid)
     return get_video(vid)
+
+
+def _rename_pack_files(vid: int) -> None:
+    """Weekly pack clip files carry the video's name; keep them in step with a rename."""
+    v = db.get_video(vid)
+    for c in db.clips_for(vid):
+        if c.get("kind") in jobs.PACK_KINDS and c.get("file") and c.get("render") == "ready":
+            new = jobs.rename_clip_files(v, c, c.get("hook_title") or "")
+            if new != c["file"]:
+                db.update_clip(c["id"], file=new)
 
 
 def _remake_series_art(vid: int) -> None:
@@ -499,6 +524,8 @@ class PackPoint(BaseModel):
 class PackEdit(BaseModel):
     quote_text: str | None = None
     quote_status: str | None = None
+    quote_design: str | None = None
+    carousel_design: str | None = None
     carousel_title: str | None = None
     carousel_points: list[PackPoint] | None = None
     carousel_status: str | None = None
@@ -521,6 +548,14 @@ def edit_pack(vid: int, body: PackEdit) -> dict:
             if st not in ("pending", "approved", "rejected"):
                 raise HTTPException(400, "Unknown status.")
             pk[asset]["status"] = st
+    for asset, design in (("quote", body.quote_design), ("carousel", body.carousel_design)):
+        if design is not None and design != pk[asset].get("design"):
+            try:
+                pack.save_settings({f"{asset}_design": design})  # the next pack starts with it too
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+            pk[asset].update(design=design, state="queued", error=None)
+            remake = True
     if body.quote_text is not None:
         text = " ".join(body.quote_text.split()).strip('"“” ')
         if not text:

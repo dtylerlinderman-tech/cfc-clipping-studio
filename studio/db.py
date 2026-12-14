@@ -92,6 +92,8 @@ def conn() -> sqlite3.Connection:
                 _conn.execute("ALTER TABLE videos ADD COLUMN series_id INTEGER REFERENCES series(id) ON DELETE SET NULL")
             if "thumb" not in cols:  # JSON: the sermon's YouTube thumbnail settings and state
                 _conn.execute("ALTER TABLE videos ADD COLUMN thumb TEXT")
+            if "custom_name" not in cols:  # a name typed on the video page, shown instead of the passage
+                _conn.execute("ALTER TABLE videos ADD COLUMN custom_name TEXT")
             if "pack" not in cols:  # JSON: the weekly pack's quote, carousel, captions and export
                 _conn.execute("ALTER TABLE videos ADD COLUMN pack TEXT")
             ccols = {r["name"] for r in _conn.execute("PRAGMA table_info(clips)")}
@@ -123,7 +125,8 @@ def _video(row: sqlite3.Row | None) -> dict | None:
     d["thumb"] = json.loads(d["thumb"]) if d.get("thumb") else None
     d["pack"] = json.loads(d["pack"]) if d.get("pack") else None
     # Shown in the Library: the passage preached, when the sermon title or stream title names one.
-    d["name"] = _passage_name(((d["sermon"] or {}).get("title") or ""), d["title"] or "")
+    d["passage_name"] = _passage_name(((d["sermon"] or {}).get("title") or ""), d["title"] or "")
+    d["name"] = (d.get("custom_name") or "").strip() or d["passage_name"]
     return d
 
 

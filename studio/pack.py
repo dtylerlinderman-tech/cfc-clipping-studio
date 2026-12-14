@@ -44,6 +44,9 @@ DEFAULT_SETTINGS = {
     "invite": "Join us this Sunday",
     "times": "9:15 & 11 AM",
     "web": "christfellowshipga.org",
+    # The design a new pack starts with: the last one picked on the review screen.
+    "quote_design": "navy",
+    "carousel_design": "navy",
 }
 
 QUOTE_MAX_WORDS = 30
@@ -318,6 +321,12 @@ def save_settings(new: dict) -> dict:
     for k in ("church", "invite", "times", "web"):
         if isinstance(new.get(k), str):
             cur[k] = new[k].strip()[:120]
+    from .graphics import THEMES
+    for k in ("quote_design", "carousel_design"):
+        if new.get(k) is not None:
+            if new[k] not in THEMES:
+                raise ValueError("Pick one of the designs in the list.")
+            cur[k] = new[k]
     for k, d in (new.get("days") or {}).items():
         if k in ASSETS:
             if d not in DAYS:

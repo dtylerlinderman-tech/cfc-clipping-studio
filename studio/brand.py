@@ -50,12 +50,16 @@ DEFAULTS: dict = {
     "logo_width": 30,               # percent of the width
     "logo_opacity": 90,             # percent
     "logo_position": "top-center",
+    "logo_when": "end",             # "end": an end card over the last seconds; "always": in a corner throughout
+    "logo_end_seconds": 3.0,
 }
+LOGO_WHEN = ("end", "always")
 
 LIMITS = {
     "caption_size": (48, 130), "box_opacity": (0, 100), "words_per_line": (2, 4),
     "caption_position": (12, 45), "hook_size": (56, 150), "hook_seconds": (0.5, 5.0),
     "hook_position": (8, 70), "logo_width": (8, 60), "logo_opacity": (10, 100),
+    "logo_end_seconds": (1.5, 6.0),
 }
 COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
@@ -91,6 +95,10 @@ def validate(kit: dict) -> dict:
         elif k == "logo_position":
             if v not in POSITIONS:
                 raise ValueError("Pick a logo position from the list.")
+            out[k] = v
+        elif k == "logo_when":
+            if v not in LOGO_WHEN:
+                raise ValueError("Pick when the logo shows.")
             out[k] = v
         elif k in ("caption_font", "hook_font"):
             if not any(f["file"] == v for f in fonts()):

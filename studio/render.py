@@ -177,16 +177,34 @@ def write_ass(path: Path, words: list[dict], clip_start: float, clip_end: float,
 
 
 def brand_filters(kit: dict, frame: str, ass_name: str, fonts: Path,
-                  wide: bool = False) -> tuple[list[str], str]:
+                  wide: bool = False, duration: float | None = None) -> tuple[list[str], str]:
     """Extra ffmpeg inputs and the filter graph for the reframed, captioned and
-    logo-stamped picture (output label [v]). Wide highlights have no logo."""
+    logo-stamped picture (output label [v]). Wide highlights have no logo.
+
+    The logo either stays in a corner for the whole clip, or (logo_when "end") fades in
+    large in the middle over the last seconds, with the picture dimmed behind it like an
+    end card. That needs the clip's `duration`; without one the end card shows from the
+    start (the brand kit preview uses this to show how the end looks)."""
     W, H = (config.WIDE_W, config.WIDE_H) if wide else (config.VERTICAL_W, config.VERTICAL_H)
     fdir = fonts.as_posix().replace(":", "\\:")
-    graph = (f"[0:v]{frame},scale={W}:{H}:flags=lanczos,setsar=1,"
-             f"ass={ass_name}:fontsdir='{fdir}'")
+    subs = f"ass={ass_name}:fontsdir='{fdir}'"
+    pic = f"[0:v]{frame},scale={W}:{H}:flags=lanczos,setsar=1"
     logo = brandkit.logo_path(kit["logo_file"]) if kit["logo_on"] and not wide else None
     if not logo:
-        return [], graph + "[v]"
+        return [], f"{pic},{subs}[v]"
+    if kit.get("logo_when") == "end":
+        secs = kit["logo_end_seconds"]
+        st = max(0.0, (duration or secs) - secs)
+        lw = int(W * min(70, kit["logo_width"] * 2) / 100) // 2 * 2
+        fade = f"fade=t=in:st={st:.2f}:d=0.6:alpha=1"
+        # Dim the picture, then the captions on top (so the last words stay readable),
+        # then the logo above the captions.
+        graph = (f"{pic}[pic];color=c=black:s={W}x{H}:r=30,format=rgba,colorchannelmixer=aa=0.55,{fade}[dim];"
+                 f"[pic][dim]overlay=shortest=1,{subs}[base];"
+                 f"[1:v]scale={lw}:-1,format=rgba,colorchannelmixer=aa={kit['logo_opacity'] / 100:.2f},{fade}[logo];"
+                 f"[base][logo]overlay=(W-w)/2:H*0.40-h/2:shortest=1[v]")
+        return ["-loop", "1", "-i", str(logo.resolve())], graph
+    graph = f"{pic},{subs}"
     lw = int(W * kit["logo_width"] / 100) // 2 * 2
     margin_x, top, bottom = 70, int(H * 0.06), int(H * 0.13)
     x = {"top-left": f"{margin_x}", "bottom-left": f"{margin_x}", "top-right": f"W-w-{margin_x}",
@@ -259,7 +277,7 @@ def render_clip(video: Video, clip: dict, total: int | None = None) -> Path:
             frame = f"sendcmd=f={cmd_name},crop={crop_w}:{src_h}:{track[0][1]}:0"
         else:
             print("    No face found to follow; using a centre crop.")
-    extra, graph = brand_filters(kit, frame, ass_name, brandkit.render_font_dir(), wide=wide)
+    extra, graph = brand_filters(kit, frame, ass_name, brandkit.render_font_dir(), wide=wide, duration=duration)
     # Run inside the clips folder so the subtitle path needs no escaping. A long wide
     # highlight reports its progress as it goes.
     go = (lambda cmd, cwd: run_ffmpeg(cmd, duration, cwd=cwd)) if wide else (lambda cmd, cwd: run(cmd, cwd=cwd))
