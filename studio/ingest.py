@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 import shutil
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -158,6 +159,11 @@ def ensure_source(video: Video) -> Video:
     except StudioError:
         raise
     except Exception as e:
-        raise StudioError(f"Couldn't download the original video again: {e}") from e
+        msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e))  # yt-dlp colours its errors
+        if "not a bot" in msg or "Sign in" in msg:
+            raise StudioError("This needs the original video, which was deleted to save space, and YouTube "
+                              "won't let the app download it again right now (it asks to confirm it isn't a bot). "
+                              "Try again later.") from e
+        raise StudioError(f"Couldn't download the original video again: {msg}") from e
     video.path = again.path
     return _save(video)

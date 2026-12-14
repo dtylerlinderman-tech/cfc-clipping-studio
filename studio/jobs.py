@@ -144,6 +144,22 @@ def _video_obj(v: dict, need_file: bool = False):
     return ensure_source(video) if need_file else video
 
 
+def _frames_from(v: dict, video, start: float, end: float) -> tuple[str, float]:
+    """The file to take still frames from for [start, end], and how far into the service
+    that file starts. The original video when it's still here; once it has been deleted,
+    the full sermon video if the range is inside the sermon (thumbnails, covers and the
+    pack photos all are), so nothing has to be downloaded again; else download it again."""
+    if Path(video.path).exists():
+        return str(Path(video.path).resolve()), 0.0
+    s = v.get("sermon") or {}
+    f = video.workdir / "sermon" / (s.get("file") or "_none")
+    if (f.is_file() and s.get("render") not in ("queued", "rendering")
+            and s["start"] - 0.05 <= start and end <= s["end"] + 0.05):
+        return str(f.resolve()), s["start"]
+    from .ingest import ensure_source
+    return str(Path(ensure_source(video).path).resolve()), 0.0
+
+
 def _busy(v: dict) -> bool:
     """Is anything for this video still waiting to be made from the video file?"""
     making = ("queued", "making", "rendering")
@@ -465,8 +481,8 @@ def _pack_photo(v: dict, video, asset: str, g: dict, out_dir: Path, stem: str) -
     for old in out_dir.glob(f"{stem}_{asset}_photo_*.jpg"):
         old.unlink(missing_ok=True)
     try:
-        from .ingest import ensure_source
-        return speaker_photo(str(Path(ensure_source(video).path).resolve()), start, end, out)
+        src, off = _frames_from(v, video, start, end)
+        return speaker_photo(src, start - off, end - off, out)
     except Exception as e:
         print(f"  No speaker photo for the {asset} ({e}); using the plain background.")
         return None
@@ -556,20 +572,21 @@ def _make_cover(cid: int) -> None:
     _, art = _series_art(v)
     art = art if cov["use_series"] else None
     try:
-        video = _video_obj(v, need_file=True)
-        src = str(Path(video.path).resolve())
+        video = _video_obj(v)
+        src, off = _frames_from(v, video, c["start"], c["end"])
+        at = cov["at"] - off if cov["at"] is not None else None
         if c.get("kind") in ("highlight", "pack_long"):  # a 16:9 YouTube thumbnail, like the full sermon's
             part = "pack-long" if c["kind"] == "pack_long" else f"highlight-{c['n']:02d}"
             name = f"{v['folder']}_{part}_thumbnail.jpg"
             what = "the long clip" if c["kind"] == "pack_long" else f"highlight {c['n']}"
             print(f"  Making the YouTube thumbnail for {what}")
             sermon_thumbnail(src, title_lines(cov["lines"]), cov["label"], video.workdir / "thumbnails" / name,
-                             start=c["start"], end=c["end"], at=cov["at"], theme=cov["theme"], series_art=art)
+                             start=c["start"] - off, end=c["end"] - off, at=at, theme=cov["theme"], series_art=art)
         else:
             name = f"{v['folder']}_{'pack-reel-' if c.get('kind') == 'pack_reel' else ''}{c['n']:02d}_cover.jpg"
             print(f"  Making the cover for clip {c['n']}")
-            clip_cover(src, c["start"], c["end"], title_lines(cov["lines"]), cov["label"],
-                       video.workdir / "thumbnails" / name, at=cov["at"], theme=cov["theme"], series_art=art)
+            clip_cover(src, c["start"] - off, c["end"] - off, title_lines(cov["lines"]), cov["label"],
+                       video.workdir / "thumbnails" / name, at=at, theme=cov["theme"], series_art=art)
     except Exception as e:
         print(f"  Cover for clip {c['n']} failed: {e}")
         _finish_cover(cid, cov, {"state": "failed", "error": _cover_error(e)})
@@ -610,9 +627,10 @@ def _make_thumb(vid: int) -> None:
     name = f"{v['date']}_{slugify(s.get('title') or v['title'] or v['folder'], 40)}_sermon-thumbnail.jpg"
     print("  Making the sermon's YouTube thumbnail")
     try:
-        video = _video_obj(v, need_file=True)
-        sermon_thumbnail(str(Path(video.path).resolve()), title_lines(th["lines"]), th["label"],
-                         video.workdir / "thumbnails" / name, start=s["start"], end=s["end"], at=th["at"],
+        video = _video_obj(v)
+        src, off = _frames_from(v, video, s["start"], s["end"])
+        sermon_thumbnail(src, title_lines(th["lines"]), th["label"], video.workdir / "thumbnails" / name,
+                         start=s["start"] - off, end=s["end"] - off, at=th["at"] - off if th["at"] is not None else None,
                          theme=th["theme"], series_art=art if th["use_series"] else None)
     except Exception as e:
         print(f"  Sermon thumbnail failed: {e}")
