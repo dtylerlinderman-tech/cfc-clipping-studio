@@ -7,7 +7,18 @@ content pack (two reels, a quote graphic, a carousel and a long YouTube clip, wi
 posting plan). Phases 1–3 of the build plan are done, plus highlights and the weekly
 pack. *Just add captions* and the volunteer hand-off (Phase 5) come next.
 
-## The web app
+## Installing
+
+To use Clipping Studio on a Windows PC or a Mac, follow [INSTALL.md](INSTALL.md):
+download the ZIP, run **Install on Windows** or **Install on Mac**, and open the
+**Clipping Studio** shortcut. The installer (in `installer/`) sets up its own Python,
+packages, ffmpeg, the CFC fonts and the speech model, for the current user only.
+Running it again updates the app and keeps the library.
+
+To release a new version, bump `VERSION` and push; people re-download and run the
+installer again.
+
+## The web app (from a source checkout)
 
 ```
 source .venv/bin/activate

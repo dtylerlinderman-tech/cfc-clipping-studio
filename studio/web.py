@@ -90,7 +90,7 @@ def info() -> dict:
     return {"ai_mode": ai.mode(), "model": config.CLAUDE_MODEL, "media_dir": str(config.MEDIA_DIR),
             "clip_min": config.CLIP_MIN_SECONDS, "clip_max": config.CLIP_MAX_SECONDS,
             "hl_min": config.HIGHLIGHT_MIN_SECONDS, "hl_max": config.HIGHLIGHT_MAX_SECONDS,
-            "hl_count": config.HIGHLIGHT_COUNT, "boot": BOOT}
+            "hl_count": config.HIGHLIGHT_COUNT, "boot": BOOT, "version": config.VERSION}
 
 
 # --- videos ----------------------------------------------------------------------

@@ -270,10 +270,32 @@ async function showBrand() {
 }
 
 // ---------- Home ----------
+// First run: a short "how it works" until the first video is added.
+async function showWelcome() {
+  const token = pageToken;
+  let videos = [];
+  try { videos = await api("/api/videos"); } catch { return; }
+  if (token !== pageToken || videos.length || !$("#welcome")) return;
+  const paste = INFO.ai_mode !== "api";
+  $("#welcome").innerHTML = `
+    <div class="card welcome">
+      <h2>Welcome to Clipping Studio</h2>
+      <ol>
+        <li><strong>Add a sermon</strong> below: paste the YouTube link to Sunday's service, or upload the video file.</li>
+        <li><strong>Pick what to make</strong>: clips, the full sermon, highlights or a whole weekly pack.</li>
+        <li>It downloads and transcribes the service. That takes 15 to 30 minutes on most laptops; keep this window and the Clipping Studio window open.</li>
+        ${paste ? `<li><strong>When it says "Needs you"</strong>, copy the prompt into a new chat at claude.ai and paste Claude's reply back. Any Claude account works.</li>` : ""}
+        <li><strong>Review</strong> each post: trim, change the words, then approve. Everything you make is saved in your library folder (shown at the bottom of the page).</li>
+      </ol>
+      <p class="small muted">The CFC fonts, colours and logo are already set up in the <a href="#/brand">Brand kit</a>.</p>
+    </div>`;
+}
+
 function showHome() {
   let tab = "link", mode = "clip", file = null;
   view.innerHTML = `
   <div class="home">
+    <div id="welcome"></div>
     <h1>Add a sermon</h1>
     <p class="muted">Paste the YouTube link to Sunday's service or sermon, pick what to make, and Clipping Studio does the rest.</p>
     <div class="tabs"><button data-tab="link" class="on">YouTube link</button><button data-tab="upload">Upload a file</button></div>
@@ -325,6 +347,7 @@ function showHome() {
   drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); e.dataTransfer.files[0] && pick(e.dataTransfer.files[0]); };
   $("#src").addEventListener("keydown", e => { if (e.key === "Enter") $("#go").click(); });
   const picker = new SeriesPicker($("#series-pick"), { compact: true });
+  showWelcome();
 
   $("#go").onclick = async () => {
     const err = $("#err"), go = $("#go");
@@ -1651,6 +1674,7 @@ class SermonCard {
     const b = $("#ai-badge");
     b.hidden = false;
     b.textContent = INFO.ai_mode === "api" ? "Claude: API" : "Claude: paste into claude.ai";
+    $("#foot").innerHTML = `Clipping Studio ${esc(INFO.version || "")} · Your library: <code>${esc(INFO.media_dir)}</code>`;
   } catch { /* the page still works */ }
   route();
   // After the server restarts with an update, reload so the page runs the new screens.

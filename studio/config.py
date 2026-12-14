@@ -10,8 +10,22 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 
-# Where downloaded sermons, transcripts and rendered clips are kept.
-MEDIA_DIR = Path(os.getenv("CLIPPING_MEDIA_DIR", ROOT / "media"))
+# The version people see in the app's footer (bump it with each release).
+VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip() if (ROOT / "VERSION").exists() else "dev"
+
+# An installed copy (from the Windows or Mac installer) keeps its own ffmpeg in
+# ../tools/ffmpeg; put it first on PATH so it's found ahead of any other copy.
+_TOOLS_FFMPEG = ROOT.parent / "tools" / "ffmpeg"
+if _TOOLS_FFMPEG.is_dir():
+    os.environ["PATH"] = str(_TOOLS_FFMPEG) + os.pathsep + os.environ.get("PATH", "")
+# The speaker cut-out (rembg -> pymatting) compiles with numba and caches the result
+# next to the package by default; keep that cache in a short, writable folder.
+if (ROOT.parent / "tools").is_dir():
+    os.environ.setdefault("NUMBA_CACHE_DIR", str(ROOT.parent / "cache" / "numba"))
+
+# Where downloaded sermons, transcripts and rendered clips are kept. The installer
+# sets this to a "Clipping Studio" folder in the user's home folder.
+MEDIA_DIR = Path(os.path.expanduser(os.getenv("CLIPPING_MEDIA_DIR", str(ROOT / "media"))))
 
 # Transcription (faster-whisper). "small.en" is a good balance of speed and
 # accuracy on a laptop; "medium.en" is more accurate and about twice as slow.

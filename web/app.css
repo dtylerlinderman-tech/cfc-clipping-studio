@@ -295,3 +295,11 @@ details.log pre, pre.prompt {
   .pack-gfx, .point { grid-template-columns: 1fr; }
   .pack-plan .pack-days { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* footer and first-run welcome */
+.foot { max-width: 1100px; margin: 2.5rem auto 1.5rem; padding: 0 1.2rem; color: var(--muted, #6b7b80); font-size: .8rem; text-align: center; }
+.foot code { font-size: .78rem; word-break: break-all; }
+.welcome { margin-bottom: 1.5rem; border-left: 4px solid #B7372F; }
+.welcome h2 { margin: 0 0 .6rem; }
+.welcome ol { margin: 0 0 .6rem; padding-left: 1.3rem; }
+.welcome li + li { margin-top: .35rem; }

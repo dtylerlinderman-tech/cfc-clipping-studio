@@ -25,7 +25,8 @@ def require_ffmpeg() -> None:
     for tool in ("ffmpeg", "ffprobe"):
         if not shutil.which(tool):
             raise StudioError(
-                f"{tool} was not found. Install it (Mac: `brew install ffmpeg`) and try again."
+                f"{tool} was not found. Run the Clipping Studio installer again, which puts a copy "
+                "in place (or install ffmpeg yourself: Mac `brew install ffmpeg`, Windows `winget install ffmpeg`)."
             )
 
 
