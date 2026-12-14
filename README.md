@@ -37,8 +37,9 @@ you work; close it (or press Ctrl+C) to stop. Only this computer can reach the a
   counts. From here: open, run again (find new clips, or find the full sermon) or
   delete (removes the download, transcript and clips; it asks first).
 - **Review**: live progress while it works. In paste mode a yellow box appears at the
-  Claude step with a **Copy the prompt** button, a link to claude.ai and a box to
-  paste the reply into (see "Two ways to ask Claude"). Then, for each clip:
+  AI step with a **Copy the prompt** button, a choice of chat (Claude, ChatGPT, Gemini
+  or another), a link to it and a box to paste the reply into (see "Two ways to ask
+  Claude"). Then, for each clip:
   - watch it, see Claude's score and reason;
   - **trim** by clicking a word in the transcript (first the start, then the end) or
     dragging the handles on the timeline. Handles snap to whole words, music is
@@ -137,11 +138,15 @@ where the sermon starts and ends. Everything else runs free on this computer.
 
 - **Paste (no key; the default until a key is set up).** At the "Choosing moments" or
   "Finding the sermon" step, the app gives you a ready-made prompt (in the web app,
-  a **Copy the prompt** button; on the command line it is copied for you and claude.ai
-  opens). Paste it into a new chat at claude.ai, send it, click the copy button under
-  Claude's reply, and paste the reply back (web app: into the box, then **Send the
-  reply**; command line: press Enter). If the reply breaks a rule, you get a short
-  fix-up message to paste into the same chat. This uses your normal Claude plan.
+  a **Copy the prompt** button; on the command line it is copied for you and your chat
+  opens). Paste it into a new chat in **Claude, ChatGPT or Gemini** (or any other AI
+  chat), send it, click the copy button under the reply, and paste the reply back (web
+  app: into the box, then **Send the reply**; command line: press Enter). If the reply
+  breaks a rule, you get a short fix-up message to paste into the same chat. This uses
+  your normal plan with that chat. Pick the chat in the yellow box or on the Add a
+  video page; it is remembered (`CHAT_APP` in `.env` sets the starting choice). The
+  reply reader copes with each chat's habits: a ```json block or bare JSON, words
+  before or after it, trailing commas and curly quotes.
 - **API (no extra steps).** Put `ANTHROPIC_API_KEY` in `.env`, or run `ant auth login`
   once. The app then asks Claude by itself. It costs a few cents per sermon on a
   separate, pay-as-you-go Claude Console account.
@@ -202,7 +207,7 @@ run the same command again.
 - **Web app with no build step**: the plan suggested Next.js or React + Tailwind. The screens are plain HTML, CSS and JavaScript served by FastAPI instead, so the Mac needs no Node.js, nothing to compile, and it works offline. Colours come from the CFC brand sheet.
 - **Job queue**: two worker threads inside the app, no Redis or RQ. One takes each new video through the pipeline, one at a time; the other re-renders single clips after a trim, so edits don't wait behind a long transcription. Pages check for progress every 2 seconds.
 - **Storage**: SQLite (`media/studio.db`) for videos, clips and review choices; the files stay in `media/<date>_<title>/` as before.
-- **Paste mode in the web app**: while a video waits for Claude's reply it holds the pipeline worker, so a second video added meanwhile starts once the reply is in.
+- **Paste mode in the web app**: while a video waits for the AI's reply it holds the pipeline worker, so a second video added meanwhile starts once the reply is in.
 - **Trims** snap to whole words and then into the pause around them, like the automatic cuts. A trimmed clip can be 5–180 seconds (the page notes when it is outside 30–90) and may never overlap music; the server refuses it otherwise.
 - **Hook title and emphasis edits** are saved and rename the clip's file (the file name carries the hook title). Click Save to re-render with the new hook title and emphasis colours.
 - **Transcription**: `faster-whisper`, model `small.en`, run on the CPU with int8. On Apple Silicon this is the simplest install (no compiling) and should handle a 45-minute sermon in well under 10 minutes. Set `WHISPER_MODEL=medium.en` in `.env` for better accuracy at about twice the time.
@@ -241,7 +246,7 @@ run the same command again.
 | `studio/cut.py` | 4. Clean cuts |
 | `studio/render.py` | 5. Crop, captions, encode |
 | `studio/sermon.py` | Full-sermon mode: find, cut, captions file |
-| `studio/ai.py` | Asking Claude: API or paste, with checks and one retry |
+| `studio/ai.py` | Asking the AI: Claude API, or paste into Claude, ChatGPT or Gemini, with checks and one retry |
 | `studio/config.py` | Settings (read from `.env`) |
 | `studio/web.py` | Web app API (FastAPI) |
 | `studio/jobs.py` | Background workers, live progress, the paste step in the browser |

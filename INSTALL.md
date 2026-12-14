@@ -45,9 +45,10 @@ free space for the app, plus about 2.5 GB for each service you work on.
 - Only your computer can reach it. Nobody else on the network can see your work.
 - Everything you make is saved in the **Clipping Studio** folder in your home folder
   (the bottom of the app's page shows exactly where).
-- At the Claude step, the app asks you to copy a prompt into a new chat at
-  [claude.ai](https://claude.ai) and paste Claude's reply back. Any Claude account
-  works.
+- At the AI step, the app asks you to copy a prompt into a new chat in
+  [Claude](https://claude.ai), [ChatGPT](https://chatgpt.com) or
+  [Gemini](https://gemini.google.com) and paste the reply back. A free or paid account
+  with any of them works; pick which one on the page.
 
 ## Updating
 

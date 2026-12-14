@@ -42,6 +42,7 @@ p { margin: .4rem 0; }
 .top nav a { color: #dbe9ea; text-decoration: none; padding: .4rem .8rem; border-radius: 6px; font-size: .95rem; }
 .top nav a.active, .top nav a:hover { background: var(--navy-2); color: #fff; }
 .ai-badge { margin-left: auto; font-size: .8rem; color: var(--light); }
+.chat-pick { font: inherit; padding: .1rem .3rem; width: auto; display: inline-block; margin: 0 .2rem; }
 
 main { max-width: 1180px; margin: 0 auto; padding: 1.5rem; }
 

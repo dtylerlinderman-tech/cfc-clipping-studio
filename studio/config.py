@@ -43,6 +43,9 @@ CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
 # How to ask Claude: "api" (API key), "paste" (copy a prompt into your own Claude
 # chat at claude.ai) or "auto" (the API when a key or `ant auth login` is set up).
 AI_MODE = os.getenv("AI_MODE", "auto").strip().lower()
+# In paste mode, the chat to paste into: claude, chatgpt, gemini or other. The page
+# can change it; this is only the starting choice.
+CHAT_APP = os.getenv("CHAT_APP", "claude").strip().lower()
 
 # "Clip this" mode limits, in seconds.
 CLIP_MIN_SECONDS = 30

@@ -2,7 +2,8 @@
 
 api    The app calls the Claude API itself (needs an API key or `ant auth login`).
 paste  No key needed: the app copies a ready-made prompt, you paste it into a new
-       chat at claude.ai, then copy Claude's reply back. Uses your normal Claude plan.
+       chat in the AI chat of your choice (Claude, ChatGPT, Gemini or another), then
+       copy its reply back. Uses your normal plan with that chat.
 
 AI_MODE in .env picks one; the default "auto" uses the API when credentials are set
 up and the paste option otherwise.
@@ -43,14 +44,44 @@ def set_reply_source(fn: Callable[[str, bool], str] | None) -> None:
     _reply_source.fn = fn
 
 
+# The chats paste mode can use. Any chat that can follow instructions works; these
+# get a link and their name on the page. "other" is for anything else.
+CHATS = {
+    "claude": {"name": "Claude", "url": "https://claude.ai/new"},
+    "chatgpt": {"name": "ChatGPT", "url": "https://chatgpt.com/"},
+    "gemini": {"name": "Gemini", "url": "https://gemini.google.com/app"},
+    "other": {"name": "your AI chat", "url": ""},
+}
+
+
+def chat() -> str:
+    """Which chat the volunteer pastes into: saved on the page, else CHAT_APP in .env."""
+    from . import db
+    saved = (db.get_setting("chat") or {}).get("app")
+    choice = (saved or config.CHAT_APP or "claude").strip().lower()
+    return choice if choice in CHATS else "claude"
+
+
+def set_chat(app: str) -> None:
+    from . import db
+    if app not in CHATS:
+        raise StudioError(f"Unknown chat: {app}")
+    db.set_setting("chat", {"app": app})
+
+
+def chat_name() -> str:
+    return CHATS[chat()]["name"]
+
+
 def reply_problem(text: str, prompt: str) -> str | None:
-    """Why pasted text is not Claude's reply, or None if it looks right."""
+    """Why pasted text is not the chat's reply, or None if it looks right."""
     if not text.strip():
         return "Nothing was pasted."
     if text.strip() == prompt.strip() or prompt.strip()[:80] in text:
-        return "That's still the prompt, not Claude's reply. Copy Claude's reply instead."
+        return "That's still the prompt, not the reply. Copy the AI's reply instead."
     if extract_json(text) is None:
-        return "That doesn't contain Claude's JSON reply. Use the copy button under Claude's whole reply."
+        return ("That doesn't contain the JSON reply. Use the copy button under the AI's whole reply. "
+                "If the reply opened in a side panel (Canvas), copy from there.")
     return None
 
 
@@ -83,12 +114,12 @@ def ask_structured(name: str, system: str, request: str, model_cls: type[T], wor
         if not errs:
             break
         if attempt == 1:
-            print("  Claude's reply has problems; asking it to fix them:")
+            print("  The reply has problems; asking for a fix:")
             for e in errs:
                 print(f"    - {e}")
         message = ("Please fix these problems and reply again with the complete JSON:\n- " + "\n- ".join(errs))
     if result is None:
-        raise StudioError("Claude's reply could not be read. Run the command again to retry.")
+        raise StudioError("The AI's reply could not be read. Run it again to retry.")
     return result, errs
 
 
@@ -166,17 +197,50 @@ def _read_clipboard() -> str | None:
         return None
 
 
+_QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'", "\u00a0": " "})
+
+
+def _loads(candidate: str) -> dict | None:
+    """Parse one JSON object, forgiving the slips chat apps make: trailing commas,
+    // comments, and curly quotes or no-break spaces around the JSON syntax."""
+    attempts = [candidate]
+    fixed = re.sub(r"(?m)^\s*//.*$", "", candidate)
+    fixed = re.sub(r",(\s*[}\]])", r"\1", fixed)
+    attempts.append(fixed)
+    attempts.append(fixed.translate(_QUOTES))  # last: this may change quotes inside text
+    for a in attempts:
+        try:
+            data = json.loads(a)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
 def extract_json(text: str) -> dict | None:
-    """Pull the JSON object out of a chat reply (with or without a ``` code block)."""
-    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
-    candidate = fenced.group(1) if fenced else text[text.find("{"): text.rfind("}") + 1]
-    if not candidate:
-        return None
-    try:
-        data = json.loads(candidate)
-    except json.JSONDecodeError:
-        return None
-    return data if isinstance(data, dict) else None
+    """Pull the JSON object out of a chat reply, whichever chat app wrote it: in a ```
+    code block or not, with words before or after it, or with small syntax slips."""
+    text = text.replace("\r\n", "\n").lstrip("\ufeff")
+    found: list[dict] = []
+    for block in re.findall(r"```[a-zA-Z]*\s*\n?(.*?)```", text, re.S):
+        if "{" in block:
+            data = _loads(block[block.find("{"): block.rfind("}") + 1])
+            if data is not None:
+                found.append(data)
+    if not found:
+        start = text.find("{")
+        if start >= 0:
+            data = _loads(text[start: text.rfind("}") + 1])
+            if data is None:  # words after the JSON that contain a "}": read just the first object
+                try:
+                    data, _ = json.JSONDecoder().raw_decode(text[start:])
+                except json.JSONDecodeError:
+                    data = None
+            if isinstance(data, dict):
+                found.append(data)
+    # Several blocks (e.g. an example and the answer): the biggest is the answer.
+    return max(found, key=lambda d: len(json.dumps(d))) if found else None
 
 
 class _PasteAsker:
@@ -193,12 +257,14 @@ class _PasteAsker:
         schema = json.dumps(self.model_cls.model_json_schema(), indent=1)
         return (f"{self.system}\n\n---\n\n{message}\n\n---\n\n"
                 "Reply with only a JSON object that matches this JSON Schema, and no other text:\n\n"
-                f"{schema}\n")
+                f"{schema}\n\n"
+                "Format rules: put the JSON object in a single ```json code block in this chat. "
+                "Don't use Canvas, files, code tools or web search, and don't add comments inside the JSON.\n")
 
     def ask(self, message: str, first: bool):
         # A reply saved earlier (e.g. by hand, or by the web app later) is used as-is.
         if first and self.reply_path.exists():
-            print(f"  Using Claude's reply saved in {self.reply_path.name}")
+            print(f"  Using the reply saved in {self.reply_path.name}")
             return self._parse(self.reply_path.read_text(encoding="utf-8"), consume=True)
 
         prompt = self._full_prompt(message, first)
@@ -208,27 +274,28 @@ class _PasteAsker:
             return self._parse(web(prompt, first), consume=False)
         copied = _copy_to_clipboard(self.prompt_path)
 
+        name, url = chat_name(), CHATS[chat()]["url"]
         print()
         if first:
-            print("  > Your turn: get Claude's choice from your own Claude chat")
+            print(f"  > Your turn: get the choice from {name}")
             print(f"    1. {'The prompt is copied.' if copied else 'Open this file and copy all of it: ' + str(self.prompt_path)}")
-            print("    2. In the browser window that opens (claude.ai), paste it into a NEW chat and send.")
-            print("    3. When Claude finishes, click the copy button under its reply.")
+            print(f"    2. {'In the browser window that opens, p' if url else 'P'}aste it into a NEW chat in {name} and send.")
+            print("    3. When it finishes, click the copy button under its reply.")
             print("    4. Come back here and press Enter.")
-            if sys.stdin.isatty():  # only when someone is at the keyboard
-                webbrowser.open("https://claude.ai/new")
+            if url and sys.stdin.isatty():  # only when someone is at the keyboard
+                webbrowser.open(url)
         else:
-            print("  > Claude needs to fix a few things.")
+            print(f"  > {name} needs to fix a few things.")
             print(f"    1. {'The fix-up message is copied.' if copied else 'Copy everything in: ' + str(self.prompt_path)}")
-            print("    2. Paste it into the SAME Claude chat and send.")
-            print("    3. Copy Claude's new reply, come back here and press Enter.")
+            print("    2. Paste it into the SAME chat and send.")
+            print("    3. Copy the new reply, come back here and press Enter.")
 
         while True:
             try:
-                answer = input("  Press Enter once Claude's reply is copied (or type q to stop): ").strip().lower()
+                answer = input("  Press Enter once the reply is copied (or type q to stop): ").strip().lower()
             except EOFError:
                 raise StudioError(
-                    f"No one is here to paste Claude's reply. Save the reply as {self.reply_path} "
+                    f"No one is here to paste the reply. Save the reply as {self.reply_path} "
                     "and run the same command again.") from None
             if answer == "q":
                 raise StudioError("Stopped. The prompt is saved in " + str(self.prompt_path))
@@ -236,7 +303,7 @@ class _PasteAsker:
             if text is None and self.reply_path.exists():
                 text = self.reply_path.read_text(encoding="utf-8")
             if text is None:
-                print(f"  Couldn't read the clipboard here. Save Claude's reply as {self.reply_path} and press Enter.")
+                print(f"  Couldn't read the clipboard here. Save the reply as {self.reply_path} and press Enter.")
                 continue
             problem = reply_problem(text, prompt)
             if problem:

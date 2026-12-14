@@ -88,9 +88,24 @@ BOOT = str(time.time())  # changes on every restart, so open pages know to load 
 @app.get("/api/info")
 def info() -> dict:
     return {"ai_mode": ai.mode(), "model": config.CLAUDE_MODEL, "media_dir": str(config.MEDIA_DIR),
+            "chat": ai.chat(), "chats": ai.CHATS,
             "clip_min": config.CLIP_MIN_SECONDS, "clip_max": config.CLIP_MAX_SECONDS,
             "hl_min": config.HIGHLIGHT_MIN_SECONDS, "hl_max": config.HIGHLIGHT_MAX_SECONDS,
             "hl_count": config.HIGHLIGHT_COUNT, "boot": BOOT, "version": config.VERSION}
+
+
+class ChatChoice(BaseModel):
+    app: str
+
+
+@app.put("/api/chat")
+def set_chat(body: ChatChoice) -> dict:
+    """Which AI chat the paste step uses (Claude, ChatGPT, Gemini or another)."""
+    try:
+        ai.set_chat(body.app)
+    except StudioError as e:
+        raise HTTPException(400, str(e))
+    return {"chat": ai.chat()}
 
 
 # --- videos ----------------------------------------------------------------------
@@ -399,7 +414,7 @@ def reply(vid: int, body: Reply) -> dict:
 @app.post("/api/videos/{vid}/cancel")
 def cancel(vid: int) -> dict:
     if not jobs.cancel(vid):
-        raise HTTPException(409, "Only a video that is queued or waiting for Claude can be cancelled.")
+        raise HTTPException(409, "Only a video that is queued or waiting for the AI's reply can be cancelled.")
     return {"ok": True}
 
 

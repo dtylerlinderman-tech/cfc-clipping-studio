@@ -4,7 +4,33 @@
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const view = $("#view");
-let INFO = { ai_mode: "paste", clip_min: 30, clip_max: 90 };
+let INFO = { ai_mode: "paste", clip_min: 30, clip_max: 90, chat: "claude",
+  chats: { claude: { name: "Claude", url: "https://claude.ai/new" } } };
+
+// ---------- which AI chat the paste step uses ----------
+function chatInfo() { return INFO.chats[INFO.chat] || INFO.chats.claude || { name: "your AI chat", url: "" }; }
+// Who makes the picks: Claude through the API, else the chat the volunteer pastes into.
+function aiName() { return INFO.ai_mode === "api" ? "Claude" : INFO.chat === "other" ? "the AI" : chatInfo().name; }
+function chatPicker() {
+  const opts = Object.entries(INFO.chats).map(([k, c]) =>
+    `<option value="${k}"${k === INFO.chat ? " selected" : ""}>${k === "other" ? "Another AI chat" : esc(c.name)}</option>`).join("");
+  return `<select class="chat-pick" title="The AI chat you paste the prompt into">${opts}</select>`;
+}
+function wireChatPicker(root, after) {
+  $$(".chat-pick", root).forEach(s => s.onchange = async () => {
+    try {
+      INFO.chat = (await api("/api/chat", { method: "PUT", json: { app: s.value } })).chat;
+      drawBadge();
+      if (after) after();
+    } catch (e) { toast(e.message, true); }
+  });
+}
+function drawBadge() {
+  const b = $("#ai-badge");
+  if (!b) return;
+  b.hidden = false;
+  b.textContent = INFO.ai_mode === "api" ? "Claude: API" : `AI: paste into ${chatInfo().name}`;
+}
 let pollTimer = null;
 let pageToken = 0; // bumps on every navigation so stale polls stop
 
@@ -103,7 +129,7 @@ function poll(fn, ms = 2000) {
 
 // ---------- Brand kit ----------
 const BRAND_FORM = [
-  ["Captions", "Word-by-word captions in the lower third. The word being spoken lights up; Claude's emphasis words keep their colour.", [
+  ["Captions", "Word-by-word captions in the lower third. The word being spoken lights up; the AI's emphasis words keep their colour.", [
     ["caption_font", "Font", "font", { upload: true }],
     ["caption_size", "Size", "range", { step: 2, unit: "px" }],
     ["caption_color", "Text colour", "color"],
@@ -116,7 +142,7 @@ const BRAND_FORM = [
     ["box_opacity", "Box opacity", "range", { step: 5, unit: "%", needs: "caption_box" }],
     ["uppercase", "ALL CAPS", "check"],
   ]],
-  ["Hook title", "Claude's hook title over the first seconds of each clip.", [
+  ["Hook title", "The AI's hook title over the first seconds of each clip.", [
     ["hook_on", "Show the hook title", "check"],
     ["hook_font", "Font", "font", { needs: "hook_on" }],
     ["hook_size", "Size", "range", { step: 2, unit: "px", needs: "hook_on" }],
@@ -284,7 +310,7 @@ async function showWelcome() {
         <li><strong>Add a sermon</strong> below: paste the YouTube link to Sunday's service, or upload the video file.</li>
         <li><strong>Pick what to make</strong>: clips, the full sermon, highlights or a whole weekly pack.</li>
         <li>It downloads and transcribes the service. That takes 15 to 30 minutes on most laptops; keep this window and the Clipping Studio window open.</li>
-        ${paste ? `<li><strong>When it says "Needs you"</strong>, copy the prompt into a new chat at claude.ai and paste Claude's reply back. Any Claude account works.</li>` : ""}
+        ${paste ? `<li><strong>When it says "Needs you"</strong>, copy the prompt into a new chat in Claude, ChatGPT or Gemini and paste the reply back. A free or paid account with any of them works.</li>` : ""}
         <li><strong>Review</strong> each post: trim, change the words, then approve. Everything you make is saved in your library folder (shown at the bottom of the page).</li>
       </ol>
       <p class="small muted">The CFC fonts, colours and logo are already set up in the <a href="#/brand">Brand kit</a>.</p>
@@ -325,9 +351,11 @@ function showHome() {
       <p class="msg err" id="err"></p>
     </div>
   </div>`;
-  $("#ai-note").textContent = INFO.ai_mode === "api"
-    ? "Claude picks the moments automatically (API)."
-    : "Partway through, you'll paste a prompt into claude.ai and paste the reply back.";
+  if (INFO.ai_mode === "api") $("#ai-note").textContent = "Claude picks the moments automatically (API).";
+  else {
+    $("#ai-note").innerHTML = `Partway through, you'll paste a prompt into ${chatPicker()} and paste the reply back.`;
+    wireChatPicker($("#ai-note"));
+  }
   $$(".tabs button").forEach(b => b.onclick = () => {
     tab = b.dataset.tab;
     $$(".tabs button").forEach(x => x.classList.toggle("on", x === b));
@@ -421,7 +449,7 @@ async function showLibrary() {
             ${counts ? `<span>${counts}</span>` : ""}${sermon ? `<span>${sermon}</span>` : ""}
           </div>
           ${progressBar(v)}
-          ${active ? `<div class="small muted">${esc(v.status === "waiting" ? "Waiting for you to paste Claude's reply" : v.detail || "")}</div>` : ""}
+          ${active ? `<div class="small muted">${esc(v.status === "waiting" ? "Waiting for you to paste the AI's reply" : v.detail || "")}</div>` : ""}
           ${v.status === "failed" && v.error ? `<div class="small" style="color:var(--red)">${esc(v.error)}</div>` : ""}
         </div>
         <div class="lib-actions">
@@ -440,9 +468,9 @@ async function showLibrary() {
     $$("[data-rerun]", lib).forEach(sel => sel.onchange = async () => {
       const id = sel.closest("[data-id]").dataset.id, mode = sel.value;
       if (!mode) return;
-      const what = mode === "clip" ? "ask Claude for new clips, replacing this video's current clips and review choices"
-        : mode === "highlights" ? "ask Claude for new highlights, replacing this video's current highlights and review choices"
-        : mode === "pack" ? "ask Claude for a new weekly pack, replacing this video's current pack and review choices"
+      const what = mode === "clip" ? "ask the AI for new clips, replacing this video's current clips and review choices"
+        : mode === "highlights" ? "ask the AI for new highlights, replacing this video's current highlights and review choices"
+        : mode === "pack" ? "ask the AI for a new weekly pack, replacing this video's current pack and review choices"
         : "find and cut the full sermon again";
       if (!confirm(`This will ${what}. Continue?`)) { sel.value = ""; return; }
       try { await api(`/api/videos/${id}/rerun`, { method: "POST", json: { mode, reselect: true } }); draw(); }
@@ -820,7 +848,7 @@ function drawStatus(v) {
   }
   el.innerHTML = `<div class="card">
     <div class="row"><span class="pill ${pillClass(v.status)}">${esc(statusLabel(v))}</span>
-    <span class="small muted">${esc(v.status === "waiting" ? "Waiting for you to paste Claude's reply below" : v.detail || "")}</span>
+    <span class="small muted">${esc(v.status === "waiting" ? "Waiting for you to paste the AI's reply below" : v.detail || "")}</span>
     <span class="spacer"></span>
     ${v.status === "queued" ? `<button id="cancel">Cancel</button>` : ""}</div>
     ${stepsFor(v)}${progressBar(v)}
@@ -843,34 +871,38 @@ function drawAsk(v, state) {
   const what = v.mode === "sermon" ? "where the sermon starts and ends"
     : v.mode === "highlights" ? "which passages make the best highlights"
     : v.mode === "pack" ? "which posts to make this week" : "which moments to clip";
+  const ch = chatInfo(), name = aiName();
+  const open = ch.url ? `<a href="${esc(ch.url)}" target="_blank" rel="noopener">${esc(ch.name)}</a>` : "your AI chat";
   el.innerHTML = `<div class="card ask">
-    <h2>${first ? `Your turn: ask Claude ${what}` : "Claude needs to fix a few things"}</h2>
+    <h2>${first ? `Your turn: ask the AI ${what}` : `${esc(name[0].toUpperCase() + name.slice(1))} needs to fix a few things`}</h2>
+    ${first ? `<p class="small muted">Using ${chatPicker()} &nbsp;Claude, ChatGPT and Gemini all work. Pick the one you have an account with.</p>` : ""}
     <ol>
       <li><button class="primary" id="copy">Copy the ${first ? "prompt" : "fix-up message"}</button> <span id="copied" class="small muted"></span></li>
       <li>${first
-        ? `Open <a href="https://claude.ai/new" target="_blank" rel="noopener">claude.ai</a>, paste it into a <strong>new chat</strong> and send.`
-        : `Paste it into the <strong>same Claude chat</strong> as before and send.`}</li>
-      <li>When Claude finishes, click the copy button under its reply, then paste it here:</li>
+        ? `Open ${open}, paste it into a <strong>new chat</strong> and send. If it offers a model choice, a thinking or reasoning model gives the best picks.`
+        : `Paste it into the <strong>same chat</strong> as before and send.`}</li>
+      <li>When it finishes, click the copy button under its reply, then paste it here. (If the reply opens in a side panel such as Canvas, copy from there.)</li>
     </ol>
-    <textarea id="reply" placeholder="Paste Claude's whole reply here"></textarea>
+    <textarea id="reply" placeholder="Paste the AI's whole reply here"></textarea>
     <div class="row" style="margin-top:.6rem">
       <button class="primary" id="send">Send the reply</button>
       <button id="stop">Cancel</button>
       <span class="msg err" id="reply-err"></span>
     </div>
-    <details class="log"${first ? "" : " open"}><summary>${first ? `Show the prompt (${Math.max(1, Math.round(v.ask.prompt.length / 1000))}k characters)` : "What Claude needs to fix"}</summary><pre class="prompt">${esc(v.ask.prompt.slice(0, 6000))}${v.ask.prompt.length > 6000 ? "\n…" : ""}</pre></details>
+    <details class="log"${first ? "" : " open"}><summary>${first ? `Show the prompt (${Math.max(1, Math.round(v.ask.prompt.length / 1000))}k characters)` : "What needs fixing"}</summary><pre class="prompt">${esc(v.ask.prompt.slice(0, 6000))}${v.ask.prompt.length > 6000 ? "\n…" : ""}</pre></details>
   </div>`;
   $("#copy").onclick = async () => {
     const ok = await copyText(v.ask.prompt);
-    $("#copied").textContent = ok ? "Copied. Now paste it into Claude." : "Couldn't copy; select the text below instead.";
+    $("#copied").textContent = ok ? `Copied. Now paste it into ${chatInfo().name}.` : "Couldn't copy; select the text below instead.";
   };
+  wireChatPicker(el, () => { state.askKey = null; const r = $("#reply").value; drawAsk(v, state); $("#reply").value = r; });
   $("#send").onclick = async () => {
     const text = $("#reply").value;
     $("#reply-err").textContent = "";
     try {
       $("#send").disabled = true;
       await api(`/api/videos/${v.id}/reply`, { method: "POST", json: { text } });
-      toast("Got it. Checking Claude's reply…");
+      toast("Got it. Checking the reply…");
       el.innerHTML = ""; state.askKey = null;
     } catch (e) {
       $("#reply-err").textContent = e.message;
@@ -1177,7 +1209,7 @@ class ClipCard {
     st.className = "pill " + (c.status === "pending" ? "" : c.status);
     $("[data-approve]", el).classList.toggle("on", c.status === "approved");
     $("[data-reject]", el).classList.toggle("on", c.status === "rejected");
-    $("[data-reason]", el).textContent = c.reason ? `Why Claude picked it: ${c.reason}` : "";
+    $("[data-reason]", el).textContent = c.reason ? `Why ${aiName()} picked it: ${c.reason}` : "";
 
     // Player and render state
     const video = $("video", el), ov = $(".overlay", el);
@@ -1324,7 +1356,7 @@ class PackItem {
     el.className = "pack-item";
     el.innerHTML = `
       <div class="pack-head"><span class="pack-num"></span><div><h3 data-title></h3><span class="small muted" data-when></span></div>
-        <span class="spacer"></span><span class="small muted" data-regen-note></span><button data-regen title="Ask Claude for a different pick for this post">↻ Regenerate</button></div>
+        <span class="spacer"></span><span class="small muted" data-regen-note></span><button data-regen title="Ask the AI for a different pick for this post">↻ Regenerate</button></div>
       <div class="pack-caption">
         <label class="field">Post caption<textarea data-caption rows="3"></textarea></label>
         <div class="row"><button data-save-caption disabled>Save caption</button><button data-copy-caption>Copy</button><span class="msg" data-cap-msg></span></div>
@@ -1348,8 +1380,8 @@ class PackItem {
 
   async regenerate() {
     const what = PACK_LABEL[this.asset].toLowerCase();
-    if (!confirm(`Ask Claude for a different ${what}? This replaces the current one, its caption and its approval.`)) return;
-    try { await api(`/api/videos/${this.v.id}/pack/regenerate`, { method: "POST", json: { asset: this.asset } }); toast("Asking Claude for a new one…"); }
+    if (!confirm(`Ask ${aiName()} for a different ${what}? This replaces the current one, its caption and its approval.`)) return;
+    try { await api(`/api/videos/${this.v.id}/pack/regenerate`, { method: "POST", json: { asset: this.asset } }); toast(`Asking ${aiName()} for a new one…`); }
     catch (e) { toast(e.message, true); }
   }
 
@@ -1384,7 +1416,7 @@ class PackItem {
       this.body = c ? new ClipCard(v, c) : null;
       this.bodyKey = key;
       if (this.body) box.appendChild(this.body.el);
-      else box.innerHTML = `<div class="card empty small">${regenNow ? "Choosing a new one…" : "No usable pick for this post. Use Regenerate to ask Claude for another."}</div>`;
+      else box.innerHTML = `<div class="card empty small">${regenNow ? "Choosing a new one…" : "No usable pick for this post. Use Regenerate to ask the AI for another."}</div>`;
     }
     if (this.body) this.body.update(v, c);
   }
@@ -1675,9 +1707,7 @@ class SermonCard {
 (async () => {
   try {
     INFO = await api("/api/info");
-    const b = $("#ai-badge");
-    b.hidden = false;
-    b.textContent = INFO.ai_mode === "api" ? "Claude: API" : "Claude: paste into claude.ai";
+    drawBadge();
     $("#foot").innerHTML = `Clipping Studio ${esc(INFO.version || "")} · Your library: <code>${esc(INFO.media_dir)}</code>`;
   } catch { /* the page still works */ }
   route();
