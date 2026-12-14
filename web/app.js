@@ -8,7 +8,7 @@ let INFO = { ai_mode: "paste", clip_min: 30, clip_max: 90, chat: "claude",
   chats: { claude: { name: "Claude", url: "https://claude.ai/new" } } };
 
 // ---------- which AI chat the paste step uses ----------
-function chatInfo() { return INFO.chats[INFO.chat] || INFO.chats.claude || { name: "your AI chat", url: "" }; }
+function chatInfo() { const c = INFO.chats || {}; return c[INFO.chat] || c.claude || { name: "Claude", url: "https://claude.ai/new" }; }
 // Who makes the picks: Claude through the API, else the chat the volunteer pastes into.
 function aiName() { return INFO.ai_mode === "api" ? "Claude" : INFO.chat === "other" ? "the AI" : chatInfo().name; }
 function chatPicker() {
@@ -1731,7 +1731,7 @@ class SermonCard {
 // ---------- start ----------
 (async () => {
   try {
-    INFO = await api("/api/info");
+    INFO = { ...INFO, ...await api("/api/info") };  // keep the defaults for anything an older server leaves out
     drawBadge();
     $("#foot").innerHTML = `Clipping Studio ${esc(INFO.version || "")} · Your library: <code>${esc(INFO.media_dir)}</code>`;
   } catch { /* the page still works */ }
