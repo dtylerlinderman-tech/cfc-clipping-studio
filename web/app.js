@@ -7,6 +7,13 @@ const view = $("#view");
 let INFO = { ai_mode: "paste", clip_min: 30, clip_max: 90, chat: "claude",
   chats: { claude: { name: "Claude", url: "https://claude.ai/new" } } };
 
+// Put `el` at position k of `list`, moving it only when it isn't already there. Moving
+// an element takes the focus out of anything inside it: an open dropdown closes and the
+// browser can lose its place on the page, so the refresh every 2 seconds must not.
+function placeAt(list, el, k) {
+  if (list.children[k] !== el) list.insertBefore(el, list.children[k] || null);
+}
+
 // ---------- which AI chat the paste step uses ----------
 function chatInfo() { const c = INFO.chats || {}; return c[INFO.chat] || c.claude || { name: "Claude", url: "https://claude.ai/new" }; }
 // Who makes the picks: Claude through the API, else the chat the volunteer pastes into.
@@ -940,10 +947,10 @@ function drawClipList(el, v, clips, cards, wide) {
   const list = $("[data-list]", el);
   const ids = new Set(clips.map(c => c.id));
   for (const [cid, card] of cards) if (!ids.has(cid)) { card.el.remove(); cards.delete(cid); }
-  clips.forEach(c => {
+  clips.forEach((c, k) => {
     let card = cards.get(c.id);
     if (!card) { card = new ClipCard(v, c); cards.set(c.id, card); }
-    list.appendChild(card.el); // keeps order
+    placeAt(list, card.el, k); // keeps order
     card.update(v, c);
   });
 }
@@ -1328,7 +1335,7 @@ class PackView {
     order.forEach((asset, k) => {
       let item = this.items.get(asset);
       if (!item) { item = new PackItem(v, asset); this.items.set(asset, item); }
-      list.appendChild(item.el);
+      placeAt(list, item.el, k);
       item.update(v, k + 1);
     });
   }
@@ -1507,7 +1514,10 @@ class GfxCard {
     const key = `${g.version}:${files.join()}:${g.state}`;
     if (key !== this.imgKey) {
       this.imgKey = key;
-      $("[data-imgs]", el).innerHTML = (files.length ? files.map((f, i) =>
+      const imgs = $("[data-imgs]", el);
+      imgs.style.minHeight = imgs.offsetHeight ? `${imgs.offsetHeight}px` : "";
+      setTimeout(() => (imgs.style.minHeight = ""), 3000);  // by then the new images have loaded
+      imgs.innerHTML = (files.length ? files.map((f, i) =>
         `<a href="${mediaUrl(v.folder, "pack", f, g.version)}" target="_blank" rel="noopener" title="Open full size"><img src="${mediaUrl(v.folder, "pack", f, g.version)}" alt="Slide ${i + 1}"></a>`).join("")
         : `<div class="gfx-empty"></div>`)
         + (making ? `<div class="gfx-note">Making the image…</div>` : g.state === "failed" ? `<div class="gfx-note err">${esc(g.error || "Couldn't make it.")}</div>` : "");
