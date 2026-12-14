@@ -106,7 +106,19 @@ def find_sermon(video: Video, transcript: dict, start: str | None = None, end: s
         for e in errs:
             print(f"  Note: {e}")
         bounds = result.model_dump()
+    return snap_bounds(video, transcript, bounds)
 
+
+def whole_sermon(video: Video, transcript: dict) -> dict:
+    """A sermon-only recording: the sermon is all of it (minus music at either end)."""
+    bounds = {"start_sentence": 0, "end_sentence": len(transcript["sentences"]) - 1, "title": video.title,
+              "description": "", "thumbnail_words": [], "reason": "The recording is the sermon.", "whole": True}
+    return snap_bounds(video, transcript, bounds)
+
+
+def snap_bounds(video: Video, transcript: dict, bounds: dict) -> dict:
+    """Skip music at either end, add the start and end times, and save sermon.json."""
+    sentences = transcript["sentences"]
     a, b = bounds["start_sentence"], bounds["end_sentence"]
     if not 0 <= a <= b < len(sentences):
         raise StudioError(f"Sermon sentence numbers {a}-{b} are out of range.")
@@ -125,7 +137,7 @@ def find_sermon(video: Video, transcript: dict, start: str | None = None, end: s
         "start": round(max(prev_end, words[w0]["s"] - 0.75), 2),
         "end": round(min(next_start, words[w1]["e"] + 1.5, video.duration), 2),
     })
-    write_json(out_path, bounds)
+    write_json(video.workdir / "sermon.json", bounds)
     return bounds
 
 

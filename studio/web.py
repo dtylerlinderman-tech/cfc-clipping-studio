@@ -176,16 +176,12 @@ def get_video(vid: int) -> dict:
         c["cover"]["suggest"] = ideas.cover_ideas(c, workdir, c["cover"]["lines"])
     v["thumb"] = jobs.thumb_settings(v) if v.get("sermon") else None
     if v.get("pack"):
-        sett = pack.settings()
-        v["pack"]["days"] = sett["days"]
         from .graphics import CAROUSEL_DESIGNS, QUOTE_DESIGNS
         v["pack"]["designs"] = {"quote": QUOTE_DESIGNS, "carousel": CAROUSEL_DESIGNS}
         for a in ("quote", "carousel"):
             if v["pack"].get(a) is not None:
                 v["pack"][a].setdefault("design", "navy")
-        v["pack"]["order"] = pack.posting_order(sett["days"])
-        v["pack"]["dates"] = {a: (d.isoformat() if (d := pack.post_date(v.get("date"), sett["days"][a])) else None)
-                              for a in pack.ASSETS}
+        v["pack"]["order"] = pack.assets(v, v["clips"])
     if v["thumb"]:
         v["thumb"]["suggest"] = ideas.thumb_ideas(v, v["clips"], workdir, v["thumb"]["lines"])
     return v
@@ -544,6 +540,7 @@ class PackEdit(BaseModel):
     carousel_title: str | None = None
     carousel_points: list[PackPoint] | None = None
     carousel_status: str | None = None
+    sermon_status: str | None = None
     captions: dict[str, str] | None = None
 
 
@@ -558,11 +555,12 @@ def edit_pack(vid: int, body: PackEdit) -> dict:
     v = _video_or_404(vid)
     pk = _pack_or_404(v)
     remake = False
-    for asset, st in (("quote", body.quote_status), ("carousel", body.carousel_status)):
+    for asset, st in (("quote", body.quote_status), ("carousel", body.carousel_status),
+                      ("sermon", body.sermon_status)):
         if st is not None:
             if st not in ("pending", "approved", "rejected"):
                 raise HTTPException(400, "Unknown status.")
-            pk[asset]["status"] = st
+            pk[asset] = {**(pk.get(asset) or {}), "status": st}
     for asset, design in (("quote", body.quote_design), ("carousel", body.carousel_design)):
         if design is not None and design != pk[asset].get("design"):
             try:
@@ -594,7 +592,7 @@ def edit_pack(vid: int, body: PackEdit) -> dict:
             remake = True
     if body.captions is not None:
         pk["captions"] = {**(pk.get("captions") or {}),
-                          **{k: t.strip() for k, t in body.captions.items() if k in pack.ASSETS}}
+                          **{k: t.strip() for k, t in body.captions.items() if pack.is_asset(k) and k != "sermon"}}
     db.update_video(vid, pack=pk)
     if remake:
         jobs.enqueue_pack_gfx(vid)
@@ -609,8 +607,8 @@ class PackRegen(BaseModel):
 def regenerate_pack(vid: int, body: PackRegen) -> dict:
     v = _video_or_404(vid)
     pk = _pack_or_404(v)
-    if body.asset not in pack.ASSETS:
-        raise HTTPException(400, "Unknown post.")
+    if not pack.is_asset(body.asset) or body.asset == "sermon":
+        raise HTTPException(400, "Unknown post. (To change the full sermon, adjust its start and end.)")
     if v["status"] in jobs.ACTIVE:
         raise HTTPException(409, "This video is still being processed. Wait for it to finish.")
     rendering = [c for c in db.clips_for(vid) if c["kind"] in jobs.PACK_KINDS and c["render"] in ("queued", "rendering")]
@@ -624,7 +622,6 @@ def regenerate_pack(vid: int, body: PackRegen) -> dict:
 
 
 class PackSettings(BaseModel):
-    days: dict[str, str] | None = None
     church: str | None = None
     invite: str | None = None
     times: str | None = None
@@ -633,7 +630,7 @@ class PackSettings(BaseModel):
 
 @app.get("/api/pack/settings")
 def get_pack_settings() -> dict:
-    return {**pack.settings(), "day_choices": list(pack.DAYS)}
+    return pack.settings()
 
 
 @app.put("/api/pack/settings")
@@ -652,7 +649,7 @@ def save_pack_settings(body: PackSettings) -> dict:
                 pk = {**full["pack"], "carousel": {**car, "state": "queued"}}
                 db.update_video(v["id"], pack=pk)
                 jobs.enqueue_pack_gfx(v["id"])
-    return {**after, "day_choices": list(pack.DAYS)}
+    return after
 
 
 @app.post("/api/videos/{vid}/pack/export")

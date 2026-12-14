@@ -3,8 +3,8 @@
 Turns a Sunday sermon recording into ready-to-post vertical clips with branded
 captions, or cuts the full sermon out of a livestream, and makes the YouTube
 thumbnail and clip covers, or mines 4–8 minute highlights, or makes a whole weekly
-content pack (two reels, a quote graphic, a carousel and a long YouTube clip, with a
-posting plan). Phases 1–3 of the build plan are done, plus highlights and the weekly
+content pack (the full sermon, the 3–5 strongest reels, a quote graphic, a carousel
+and a long YouTube clip, with captions). Phases 1–3 of the build plan are done, plus highlights and the weekly
 pack. *Just add captions* and the volunteer hand-off (Phase 5) come next.
 
 ## Installing
@@ -31,7 +31,7 @@ you work; close it (or press Ctrl+C) to stop. Only this computer can reach the a
 - **Add a video**: paste a YouTube link or upload a file, optionally give the sermon
   title, and pick **Clip this** (vertical clips), **Full sermon** (the sermon cut out
   of the livestream), **Mine for highlights** (wide 4–8 minute passages) or
-  **Weekly pack (5 posts)**. *Just add captions* is shown as "Coming soon".
+  **Weekly pack**. *Just add captions* is shown as "Coming soon".
 - **Library**: every video, newest first, with live status (Downloading,
   Transcribing, Choosing, Needs you, Rendering, Ready), a progress bar and clip
   counts. From here: open, run again (find new clips, or find the full sermon) or
@@ -71,23 +71,27 @@ you work; close it (or press Ctrl+C) to stop. Only this computer can reach the a
   Upload a font (.ttf, .otf, .woff) or a logo (a PNG with a transparent background).
   **Reset to CFC defaults** puts it back.
 
-- **Weekly pack**: one Claude call picks everything for the week from the sermon
-  (never the worship music): two different 30–90 second reels, one quote in the
-  preacher's own words, a 3–5 point carousel and the best 4–8 minute passage for
-  YouTube, with a caption for each. The video page then shows all five posts in
-  posting order, each with its day and date, its caption (edit, save, copy) and
-  **Regenerate** (asks Claude for a different pick for just that post). Reels and the
-  long clip are trimmed and retitled like any clip and get a cover or thumbnail. The
+- **Weekly pack**: everything from one sermon. First the full sermon is found (for a
+  full service; a sermon-only recording is used whole) and cut for YouTube, as in
+  **Full sermon** mode. One AI call then picks the rest (never the worship music): the
+  3–5 strongest 30–90 second reels (as many as the sermon has truly strong moments, no
+  two overlapping), one quote in the preacher's own words, a 3–5 point carousel and the
+  best 4–8 minute passage for YouTube, with a caption for each, plus the full sermon's
+  YouTube title and description when the AI didn't already find the sermon. Nothing is
+  tied to a day. The video page lists the posts in order: full sermon, reels, quote,
+  carousel, long clip, each with Approve or Reject, its caption (edit, save, copy) and
+  **Regenerate** (a different pick for just that post). The full sermon is trimmed,
+  retitled and given its thumbnail in the Full sermon section below the pack. Reels and
+  the long clip are trimmed and retitled like any clip and get a cover or thumbnail. The
   quote graphic (4:5) and carousel (4:5: title slide, one slide per point, closing
   slide with the church name, service times and website) are drawn from HTML with
   Playwright in the brand fonts and colours; edit the words and **Save and remake**.
   Every pick is a suggestion until approved. **Export approved posts** copies them to
-  `media/weekly-packs/<date>_<passage>/` with each file numbered in posting order
-  (`1_reel_…`, `2_quote.png`, `3_carousel_01.png` …, `5_youtube_long_…`) and a
-  `posting-plan.txt` with the day, date and caption for each post; **Download zip**
-  gets the folder. Posting days (default: reels, quote and carousel Monday–Thursday,
-  long clip Friday) and the closing-slide details are set once at the top of the pack
-  and apply to every pack.
+  `media/weekly-packs/<date>_<passage>/` with each file numbered in that order
+  (`1_full-sermon_…`, `2_reel_…`, … `_quote.png`, `_carousel_01.png` …, `_youtube_long_…`)
+  and a `pack-contents.txt` with the title and caption (or YouTube description) of each;
+  **Download zip** gets the folder. The closing-slide details are set once at the top of
+  the pack and apply to every pack.
 
 Work is saved as it goes. If the app is closed mid-way, anything unfinished picks up
 again the next time it starts (the download and transcript are never redone).
@@ -254,7 +258,7 @@ run the same command again.
 | `studio/progress.py` | Progress reporting from the pipeline stages |
 | `studio/brand.py` | Brand kit: settings, fonts, logos, live preview |
 | `studio/thumbnails.py` | Sermon YouTube thumbnail and clip covers |
-| `studio/pack.py` | Weekly pack: the Claude call, checks, posting days, export |
+| `studio/pack.py` | Weekly pack: the AI call, checks, the post order, export |
 | `studio/graphics.py` | Quote graphic and carousel images (HTML drawn with Playwright) |
 | `fonts/`, `brand/` | CFC fonts (not in git) and logo files |
 | `web/` | The screens: `index.html`, `app.css`, `app.js` |

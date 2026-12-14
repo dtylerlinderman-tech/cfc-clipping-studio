@@ -230,11 +230,17 @@ def _process(vid: int) -> None:
 
 
 def _sermon(vid: int, v: dict, video, transcript: dict) -> None:
-    from .sermon import find_sermon, render_sermon
+    from .sermon import find_sermon
     _set_stage(vid, "selecting", "Finding the sermon")
     bounds = find_sermon(video, transcript, force=bool(v["reselect"]))
     db.update_video(vid, reselect=0)
-    old = v["sermon"] or {}
+    _cut_sermon(vid, v.get("sermon") or {}, video, transcript, bounds)
+    _set_stage(vid, "ready", "Ready for review")
+
+
+def _cut_sermon(vid: int, old: dict, video, transcript: dict, bounds: dict) -> None:
+    """Render the full sermon (unless the same cut is already rendered) and queue its thumbnail."""
+    from .sermon import render_sermon
     out_dir = video.workdir / "sermon"
     same = (old.get("file") and (out_dir / old["file"]).exists()
             and abs(old.get("start", -1) - bounds["start"]) < 0.01 and abs(old.get("end", -1) - bounds["end"]) < 0.01)
@@ -248,7 +254,6 @@ def _sermon(vid: int, v: dict, video, transcript: dict) -> None:
     db.update_video(vid, sermon=bounds)
     if not (db.get_video(vid).get("thumb") or {}).get("file"):
         enqueue_thumb(vid)
-    _set_stage(vid, "ready", "Ready for review")
 
 
 # --- weekly content pack ------------------------------------------------------------
@@ -265,15 +270,28 @@ def _pack(vid: int, v: dict, video, transcript: dict) -> None:
     from . import pack as P
     pk = v.get("pack") or {}
     regen = pk.get("regen")
+    bounds = None
     if regen:
-        _set_stage(vid, "selecting", f"Choosing a new {P.LABELS[regen].lower()}")
+        _set_stage(vid, "selecting", f"Choosing a new {P.label(regen).lower()}")
         _pack_regen(vid, v, video, transcript, regen)
     elif v["reselect"] or not pk.get("quote"):
-        _set_stage(vid, "selecting", "Choosing the week's posts")
+        if not v.get("sermon"):
+            _set_stage(vid, "selecting", "Finding the sermon")
+            bounds = P.sermon_bounds(v, video, transcript)
+        _set_stage(vid, "selecting", "Choosing the posts")
         data = P.ask_pack(v, video, transcript, _passage(v))
         _set_stage(vid, "cutting", "Cleaning up the cuts")
         _pack_store(vid, v, video, transcript, data)
+        if bounds is not None and bounds.get("whole"):
+            # A sermon-only recording: its YouTube title and description come with the pack.
+            from .util import write_json
+            bounds.update({k: data["sermon"][k] for k in ("title", "description", "thumbnail_words")})
+            write_json(video.workdir / "sermon.json", bounds)
     db.update_video(vid, reselect=0)
+
+    # The full sermon is part of the pack. It is cut once; a trim on the review screen re-renders it.
+    if not regen and not (db.get_video(vid).get("sermon") or {}).get("file"):
+        _cut_sermon(vid, v.get("sermon") or {}, video, transcript, bounds or P.sermon_bounds(v, video, transcript))
 
     todo = [c for c in db.clips_for(vid) if c["kind"] in PACK_KINDS and c["status"] != "rejected"
             and (c["render"] != "ready" or not c["file"] or not (video.workdir / "clips" / c["file"]).exists())]
@@ -320,13 +338,15 @@ def _graphic(asset: str, pick: dict, old: dict, transcript: dict) -> dict:
 
 
 def _pack_store(vid: int, v: dict, video, transcript: dict, data: dict) -> None:
-    reels = []
-    for k, r in enumerate(data["reels"][:2], 1):
+    from . import pack as P
+    reels, captions = [], {}
+    for k, r in enumerate(data["reels"][:P.REELS_MAX], 1):
         c = _cleaned(_moment(r), transcript, wide=False)
         if c:
             reels.append(_clip_row(c, "pack_reel", len(reels) + 1))
+            captions[f"reel_{len(reels)}"] = (r.get("caption") or "").strip()
         else:
-            print(f"  Reel {k} couldn't be used once cleaned up. Use Regenerate on the review screen.")
+            print(f"  Reel {k} couldn't be used once cleaned up; it's left out.")
     long = _cleaned(_moment(data["long_clip"]), transcript, wide=True)
     if not long:
         print("  The long clip couldn't be used once cleaned up. Use Regenerate on the review screen.")
@@ -335,9 +355,10 @@ def _pack_store(vid: int, v: dict, video, transcript: dict, data: dict) -> None:
     db.replace_clips(vid, [_clip_row(long, "pack_long", 1)] if long else [], "pack_long")
     old = v.get("pack") or {}
     db.update_video(vid, pack={
+        "sermon": {"status": (old.get("sermon") or {}).get("status", "pending")},
         "quote": _graphic("quote", data["quote"], old.get("quote") or {}, transcript),
         "carousel": _graphic("carousel", data["carousel"], old.get("carousel") or {}, transcript),
-        "captions": dict(data["captions"]), "regen": None, "export": None})
+        "captions": {**captions, **data["captions"]}, "regen": None, "export": None})
 
 
 def _pack_regen(vid: int, v: dict, video, transcript: dict, asset: str) -> None:
@@ -349,7 +370,8 @@ def _pack_regen(vid: int, v: dict, video, transcript: dict, asset: str) -> None:
         inside = [x["i"] for x in sentences if x["e"] > c["start"] + 0.2 and x["s"] < c["end"] - 0.2]
         return (inside[0], inside[-1]) if inside else (-1, -1)
 
-    kind, n = ("pack_long", 1) if asset == "long" else ("pack_reel", int(asset[-1])) if asset.startswith("reel") else (None, 0)
+    kind, n = (("pack_long", 1) if asset == "long" else ("pack_reel", P.reel_number(asset)) if asset.startswith("reel_")
+               else (None, 0))
     avoid = [sentence_range(c) for c in clips if c["kind"] == "pack_reel" and not (c["kind"] == kind and c["n"] == n)]
     pick, caption = P.ask_one(asset, v, video, transcript, _passage(v),
                               {"describe": P.describe(asset, v, clips), "avoid": avoid})
@@ -358,7 +380,7 @@ def _pack_regen(vid: int, v: dict, video, transcript: dict, asset: str) -> None:
     if kind:
         c = _cleaned(_moment(pick), transcript, wide=kind == "pack_long")
         if not c:
-            raise StudioError("Claude's new pick ran into music or was too short once cleaned up. Try Regenerate again.")
+            raise StudioError("The new pick ran into music or was too short once cleaned up. Try Regenerate again.")
         row = _clip_row(c, kind, n)
         mine = next((x for x in clips if x["kind"] == kind and x["n"] == n), None)
         if mine:

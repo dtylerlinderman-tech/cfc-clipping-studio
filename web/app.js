@@ -89,7 +89,7 @@ const STATUS = {
 const ACTIVE = new Set(["queued", "downloading", "transcribing", "selecting", "waiting", "cutting", "rendering"]);
 function statusLabel(v) {
   if (v.status === "selecting") return v.mode === "sermon" ? "Finding the sermon" : v.mode === "highlights" ? "Choosing highlights"
-    : v.mode === "pack" ? "Choosing the week's posts" : "Choosing clips";
+    : v.mode === "pack" ? "Choosing the posts" : "Choosing clips";
   return STATUS[v.status] || v.status;
 }
 function pillClass(s) { return s === "ready" ? "ready" : s === "failed" ? "failed" : s === "waiting" ? "waiting" : ""; }
@@ -341,7 +341,7 @@ function showHome() {
         <button class="mode" data-mode="sermon"><h3>Full sermon</h3><p>Cut just the sermon out of the full livestream, to post on YouTube as its own video.</p></button>
         <div class="mode soon"><span class="tag">Coming soon</span><h3>Just add captions</h3><p>Keep every word, trim it yourself, and add captions.</p></div>
         <button class="mode" data-mode="highlights"><h3>Mine for highlights</h3><p>Up to 2 of the strongest 4–8 minute passages as wide videos for YouTube and Facebook.</p></button>
-        <button class="mode wide-card" data-mode="pack"><h3>Weekly pack (5 posts)</h3><p>A week of posts from one sermon: two reels, a quote graphic, a carousel of the main points and a long clip for YouTube, with captions and a posting plan.</p></button>
+        <button class="mode wide-card" data-mode="pack"><h3>Weekly pack</h3><p>Everything from one sermon: the full sermon for YouTube, the 3 to 5 strongest reels, a quote graphic, a carousel of the main points and a long clip for YouTube, with captions.</p></button>
       </div>
       <div class="row">
         <button class="primary big" id="go">Make clips</button>
@@ -870,7 +870,7 @@ function drawAsk(v, state) {
   const first = v.ask.first;
   const what = v.mode === "sermon" ? "where the sermon starts and ends"
     : v.mode === "highlights" ? "which passages make the best highlights"
-    : v.mode === "pack" ? "which posts to make this week" : "which moments to clip";
+    : v.mode === "pack" ? "which posts to make from this sermon" : "which moments to clip";
   const ch = chatInfo(), name = aiName();
   const open = ch.url ? `<a href="${esc(ch.url)}" target="_blank" rel="noopener">${esc(ch.name)}</a>` : "your AI chat";
   el.innerHTML = `<div class="card ask">
@@ -1240,26 +1240,21 @@ class ClipCard {
 }
 
 // ---------- weekly content pack ----------
-// All five posts on one screen, in posting order. The reels and the long clip are clip
-// cards; the quote and carousel are images with their text to edit. Each post has its
-// day, its caption, Regenerate, and Approve or Reject. Export copies the approved ones.
-const PACK_LABEL = { reel_1: "Reel", reel_2: "Reel", quote: "Quote graphic", carousel: "Carousel", long: "YouTube long clip" };
-const DAY_LONG = { Mon: "Monday", Tue: "Tuesday", Wed: "Wednesday", Thu: "Thursday", Fri: "Friday", Sat: "Saturday", Sun: "Sunday" };
-const PACK_DEFAULT_ORDER = ["reel_1", "quote", "carousel", "reel_2", "long"];
+// Every post on one screen, in order: the full sermon, the reels, the quote, the carousel
+// and the long clip. The reels and the long clip are clip cards; the quote and carousel
+// are images with their text to edit; the full sermon is reviewed in its own section.
+// Each post has its caption, Regenerate, and Approve or Reject. Export copies the approved ones.
+const PACK_LABEL = { sermon: "Full sermon", quote: "Quote graphic", carousel: "Carousel", long: "YouTube long clip" };
+function packLabel(a) { return a.startsWith("reel_") ? `Reel ${a.slice(5)}` : PACK_LABEL[a]; }
 
 function packClip(v, asset) {
   if (asset === "long") return v.clips.find(c => c.kind === "pack_long");
-  return v.clips.find(c => c.kind === "pack_reel" && c.n === Number(asset.slice(-1)));
+  return v.clips.find(c => c.kind === "pack_reel" && c.n === Number(asset.slice(5)));
 }
 function packStatus(v, asset) {
+  if (["quote", "carousel", "sermon"].includes(asset)) return (v.pack[asset] || {}).status || "pending";
   const c = packClip(v, asset);
-  if (asset === "quote" || asset === "carousel") return (v.pack[asset] || {}).status || "pending";
   return c ? c.status : "missing";
-}
-function shortDate(iso) {
-  if (!iso) return "";
-  const [y, m, d] = iso.split("-").map(Number);
-  return new Date(y, m - 1, d).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
 
 function drawPack(v, state) {
@@ -1276,8 +1271,7 @@ class PackView {
       <div class="section-head"><h2>Weekly pack</h2><span class="muted small" data-sum></span><span class="spacer"></span>
         <button class="primary" data-export>Export approved posts</button></div>
       <div class="card pack-plan">
-        <div class="row"><strong>Posting days</strong><span class="muted small">Saved for every pack. Files are numbered in this order.</span></div>
-        <div class="pack-days" data-days></div>
+        <p class="small muted">The full sermon, the reels, a quote graphic, a carousel and a long clip, to post whenever suits. Exported files are numbered in this order.</p>
         <details data-closing><summary>Closing slide of the carousel</summary>
           <div class="two">
             <label class="field">Church name<input type="text" data-set="church"></label>
@@ -1297,16 +1291,6 @@ class PackView {
 
   async loadSettings() {
     try { this.settings = await api("/api/pack/settings"); } catch (e) { toast(e.message, true); return; }
-    const box = $("[data-days]", this.el);
-    box.innerHTML = PACK_DEFAULT_ORDER.map(a => `<label class="field">${a === "reel_1" ? "Reel 1" : a === "reel_2" ? "Reel 2" : PACK_LABEL[a]}
-      <select data-day="${a}">${this.settings.day_choices.map(d => `<option value="${d}"${this.settings.days[a] === d ? " selected" : ""}>${DAY_LONG[d]}</option>`).join("")}</select></label>`).join("");
-    $$("[data-day]", box).forEach(sel => sel.onchange = async () => {
-      try {
-        this.settings = await api("/api/pack/settings", { method: "PUT", json: { days: { [sel.dataset.day]: sel.value } } });
-        this.update(await api(`/api/videos/${this.v.id}`));
-        toast("Posting days saved.");
-      } catch (e) { toast(e.message, true); }
-    });
     $$("[data-set]", this.el).forEach(i => (i.value = this.settings[i.dataset.set] || ""));
   }
 
@@ -1333,13 +1317,14 @@ class PackView {
 
   update(v) {
     this.v = v;
-    const order = v.pack.order || PACK_DEFAULT_ORDER;
+    const order = v.pack.order || [];
     const approved = order.filter(a => packStatus(v, a) === "approved").length;
-    $("[data-sum]", this.el).textContent = `${approved} of 5 approved · Every pick is a suggestion until you approve it. Only approved posts are exported.`;
+    $("[data-sum]", this.el).textContent = `${approved} of ${order.length} approved · Every pick is a suggestion until you approve it. Only approved posts are exported.`;
     const ex = v.pack.export;
     $("[data-export-result]", this.el).innerHTML = ex ? `<p class="small">Last exported ${esc(ex.at.replace("T", " "))}: ${ex.files.length} files in
-      <code>${esc(ex.folder)}</code> · <a href="/api/videos/${v.id}/pack/zip">Download as .zip</a>${ex.left_out.length ? ` · Left out (not approved): ${ex.left_out.map(a => esc(PACK_LABEL[a])).join(", ")}` : ""}</p>` : "";
+      <code>${esc(ex.folder)}</code> · <a href="/api/videos/${v.id}/pack/zip">Download as .zip</a>${ex.left_out.length ? ` · Left out (not approved): ${ex.left_out.map(a => esc(packLabel(a))).join(", ")}` : ""}</p>` : "";
     const list = $("[data-items]", this.el);
+    for (const [asset, item] of this.items) if (!order.includes(asset)) { item.el.remove(); this.items.delete(asset); }
     order.forEach((asset, k) => {
       let item = this.items.get(asset);
       if (!item) { item = new PackItem(v, asset); this.items.set(asset, item); }
@@ -1379,7 +1364,7 @@ class PackItem {
   }
 
   async regenerate() {
-    const what = PACK_LABEL[this.asset].toLowerCase();
+    const what = packLabel(this.asset).replace(/ \d+$/, "").toLowerCase();
     if (!confirm(`Ask ${aiName()} for a different ${what}? This replaces the current one, its caption and its approval.`)) return;
     try { await api(`/api/videos/${this.v.id}/pack/regenerate`, { method: "POST", json: { asset: this.asset } }); toast(`Asking ${aiName()} for a new one…`); }
     catch (e) { toast(e.message, true); }
@@ -1388,10 +1373,9 @@ class PackItem {
   update(v, n) {
     this.v = v;
     const a = this.asset, el = this.el;
-    const day = v.pack.days?.[a];
     $(".pack-num", el).textContent = n;
-    $("[data-title]", el).textContent = `${DAY_LONG[day] || ""} · ${PACK_LABEL[a]}`;
-    $("[data-when]", el).textContent = v.pack.dates?.[a] ? `Post on ${shortDate(v.pack.dates[a])}` : "";
+    $("[data-title]", el).textContent = packLabel(a);
+    $("[data-when]", el).textContent = a === "sermon" ? "For YouTube, as its own video" : "";
     const st = packStatus(v, a);
     el.classList.toggle("approved", st === "approved");
     el.classList.toggle("rejected", st === "rejected");
@@ -1404,6 +1388,13 @@ class PackItem {
 
     // The post itself.
     const box = $("[data-body]", el);
+    if (a === "sermon") {  // reviewed in the Full sermon section; here it is approved for export
+      $("[data-regen]", el).hidden = true;
+      $(".pack-caption", el).hidden = true;
+      if (!this.body) { this.body = new PackSermonCard(v); box.appendChild(this.body.el); }
+      this.body.update(v);
+      return;
+    }
     if (a === "quote" || a === "carousel") {
       if (!this.body) { this.body = a === "quote" ? new QuoteCard(v) : new CarouselCard(v); box.appendChild(this.body.el); }
       this.body.update(v);
@@ -1419,6 +1410,40 @@ class PackItem {
       else box.innerHTML = `<div class="card empty small">${regenNow ? "Choosing a new one…" : "No usable pick for this post. Use Regenerate to ask the AI for another."}</div>`;
     }
     if (this.body) this.body.update(v, c);
+  }
+}
+
+class PackSermonCard {
+  constructor(v) {
+    this.v = v;
+    const el = this.el = document.createElement("article");
+    el.className = "card";
+    el.innerHTML = `<div class="clip-top"><span class="pill" data-state></span><strong data-title></strong><span class="small muted" data-info></span></div>
+      <p class="small muted">Watch it, trim the start and end, edit the YouTube title and description and make the thumbnail in the
+        <a href="#" data-goto>Full sermon section below</a>.</p>
+      <div class="actions"><button class="approve" data-approve>✓ Approve</button><button class="reject" data-reject>✕ Reject</button></div>`;
+    $("[data-goto]", el).onclick = e => { e.preventDefault(); $("#sermon").scrollIntoView({ behavior: "smooth" }); };
+    $("[data-approve]", el).onclick = () => this.setStatus("approved");
+    $("[data-reject]", el).onclick = () => this.setStatus("rejected");
+  }
+
+  async setStatus(st) {
+    const cur = packStatus(this.v, "sermon");
+    try {
+      this.update(await api(`/api/videos/${this.v.id}/pack`, { method: "PATCH", json: { sermon_status: cur === st ? "pending" : st } }));
+    } catch (e) { toast(e.message, true); }
+  }
+
+  update(v) {
+    this.v = v;
+    const s = v.sermon || {}, el = this.el, st = packStatus(v, "sermon");
+    const busy = ["queued", "rendering"].includes(s.render) || (!s.file && ACTIVE.has(v.status));
+    $("[data-state]", el).textContent = busy ? "Rendering" : st === "approved" ? "Approved" : st === "rejected" ? "Rejected" : "Ready to review";
+    $("[data-title]", el).textContent = s.title || "";
+    $("[data-info]", el).textContent = s.start != null ? ` · ${fmt(s.end - s.start)} long` : "";
+    $("[data-approve]", el).classList.toggle("on", st === "approved");
+    $("[data-reject]", el).classList.toggle("on", st === "rejected");
+    $("[data-approve]", el).disabled = !s.file;
   }
 }
 
