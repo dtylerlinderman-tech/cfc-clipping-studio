@@ -15,7 +15,10 @@ param(
     [string]$LibraryDir = $(if ($env:CLIPPING_LIBRARY_DIR) { $env:CLIPPING_LIBRARY_DIR } else { Join-Path $HOME "Clipping Studio" }),
     [switch]$NoShortcuts,  # for testing: don't touch the Desktop or Start menu
     [switch]$NoModels,     # for testing: don't download the speech and cut-out models now
-    [switch]$NoStart       # don't open the app at the end
+    [switch]$NoStart,      # don't open the app at the end
+    [int]$WaitPid = 0,     # the app's Update button: wait for that process to close first
+    [switch]$Update,       # started by the Update button: reopen the app without a new browser tab
+    [int]$Port = 8765      # with -Update: the port the app was on
 )
 
 $ErrorActionPreference = "Stop"
@@ -38,8 +41,16 @@ function Stop-Install([string]$text) {
     Write-Host ""
     Write-Host "The install stopped: $text" -ForegroundColor Red
     Write-Host "Nothing you made is affected. Fix the problem above and run the installer again."
+    if ($Update) {
+        # This window opened by itself, so keep it open until the message has been read.
+        $launcher = Join-Path $InstallDir "Clipping Studio.cmd"
+        Read-Host "Press Enter to close this window and reopen Clipping Studio" | Out-Null
+        if (Test-Path $launcher) { Start-Process -FilePath $launcher -ArgumentList "--no-browser", "--port", $Port }
+    }
     exit 1
 }
+# Any other error still ends with the message above, rather than a window that just closes.
+trap { Stop-Install "$($_.Exception.Message)" }
 
 function Get-File([string]$url, [string]$out, [string]$what) {
     for ($try = 1; $try -le 3; $try++) {
@@ -56,6 +67,11 @@ function Get-File([string]$url, [string]$out, [string]$what) {
 function Invoke-Checked([string]$what, [scriptblock]$cmd) {
     & $cmd
     if ($LASTEXITCODE -ne 0) { Stop-Install "$what failed (exit code $LASTEXITCODE)." }
+}
+
+if ($WaitPid) {
+    Write-Host "Waiting for Clipping Studio to close..."
+    try { Wait-Process -Id $WaitPid -Timeout 60 -ErrorAction Stop } catch { }
 }
 
 Write-Host "CFC Clipping Studio installer" -ForegroundColor White
@@ -204,6 +220,7 @@ if ($Py.StartsWith($InstallDir.TrimEnd("\") + "\", [StringComparison]::OrdinalIg
     "@echo off",
     "title CFC Clipping Studio",
     "echo Starting Clipping Studio. Leave this window open while you work; close it to stop the app.",
+    "set `"PATH=%~dp0tools\ffmpeg;%PATH%`"",
     "cd /d `"%~dp0app`"",
     "`"$PyRel`" app.py %*",
     "if errorlevel 1 pause"
@@ -226,7 +243,12 @@ if (-not $NoShortcuts) {
 Write-Host ""
 Write-Host "Clipping Studio $Version is installed." -ForegroundColor Green
 Write-Host "Open it any time from the 'Clipping Studio' shortcut on your Desktop or in the Start menu."
-if (-not $NoStart) {
+if ($Update) {
+    # The page that started the update reloads itself, so don't open another tab.
+    Write-Host "Opening it again; the page in your browser comes back by itself."
+    Start-Process -FilePath $Launcher -ArgumentList "--no-browser", "--port", $Port
+    Start-Sleep -Seconds 3
+} elseif (-not $NoStart) {
     Write-Host "Opening it now..."
     Start-Process -FilePath $Launcher
 }

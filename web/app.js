@@ -1738,12 +1738,48 @@ class SermonCard {
   }
 }
 
+// ---------- updates ----------
+async function checkUpdate(force = false) {
+  let u;
+  try { u = await api(`/api/update${force ? "?force=1" : ""}`); } catch { return null; }  // older server or offline
+  const bar = $("#update-bar");
+  if (!bar) return u;
+  if (!u.available) { bar.hidden = true; return u; }
+  bar.hidden = false;
+  bar.innerHTML = u.can_update
+    ? `<span>Clipping Studio ${esc(u.latest)} is available (you have ${esc(u.current)}).</span>
+       <button class="btn" id="update-go">Update now</button>`
+    : `<span>Clipping Studio ${esc(u.latest)} is available. This copy wasn't installed with the installer: update it with <code>git pull</code>.</span>`;
+  const go = $("#update-go");
+  if (go) go.onclick = async () => {
+    if (!confirm(`Update to ${u.latest}?\n\nClipping Studio closes, a window shows the update (a minute or two), ` +
+                 "then it opens again. Anything in progress picks up where it left off.")) return;
+    go.disabled = true;
+    try {
+      await api("/api/update", { method: "POST", json: { go: true } });
+      bar.innerHTML = "<span>Updating… Leave the update window open. This page comes back by itself when it's done.</span>";
+    } catch (e) {
+      go.disabled = false;
+      toast(e.message, true);
+    }
+  };
+  return u;
+}
+
 // ---------- start ----------
 (async () => {
   try {
     INFO = { ...INFO, ...await api("/api/info") };  // keep the defaults for anything an older server leaves out
     drawBadge();
-    $("#foot").innerHTML = `Clipping Studio ${esc(INFO.version || "")} · Your library: <code>${esc(INFO.media_dir)}</code>`;
+    $("#foot").innerHTML = `Clipping Studio ${esc(INFO.version || "")} · <a href="#" id="check-update">Check for updates</a>` +
+      ` · Your library: <code>${esc(INFO.media_dir)}</code>`;
+    $("#check-update").onclick = async e => {
+      e.preventDefault();
+      const u = await checkUpdate(true);
+      if (!u || !u.latest) toast("Couldn't reach GitHub to check. Try again later.", true);
+      else if (!u.available) toast(`You have the newest version (${u.current}).`);
+    };
+    checkUpdate();
   } catch { /* the page still works */ }
   route();
   // After the server restarts with an update, reload so the page runs the new screens.

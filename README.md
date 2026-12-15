@@ -10,13 +10,15 @@ pack. *Just add captions* and the volunteer hand-off (Phase 5) come next.
 ## Installing
 
 To use Clipping Studio on a Windows PC or a Mac, follow [INSTALL.md](INSTALL.md):
-download the ZIP, run **Install on Windows** or **Install on Mac**, and open the
-**Clipping Studio** shortcut. The installer (in `installer/`) sets up its own Python,
+paste one line into PowerShell or Terminal (or download the ZIP and run **Install on
+Windows** or **Install on Mac**), and open the **Clipping Studio** shortcut. The installer (in `installer/`) sets up its own Python,
 packages, ffmpeg, the CFC fonts and the speech model, for the current user only.
 Running it again updates the app and keeps the library.
 
-To release a new version, bump `VERSION` and push; people re-download and run the
-installer again.
+To release a new version, bump `VERSION` and push to `main`. Installed copies show an
+**Update now** bar within the hour (or straight away with **Check for updates**); the
+button downloads `main` and runs its installer. The repository must stay public for
+this and for the one-line install.
 
 ## The web app (from a source checkout)
 

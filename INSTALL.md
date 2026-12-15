@@ -4,40 +4,48 @@ Clipping Studio runs on your own computer: Windows 10 or 11, or a Mac on macOS 1
 newer. You don't need a server or an administrator password. It needs about 4 GB of
 free space for the app, plus about 2.5 GB for each service you work on.
 
-## 1. Download it
-
-1. Sign in to GitHub with the account the repository was shared with.
-2. Open the repository page, click the green **Code** button, then **Download ZIP**.
-3. Unzip it. On Windows: right-click the ZIP and choose **Extract All**. On a Mac:
-   double-click it.
-
-## 2. Install it
+## 1. Install it
 
 ### Windows
 
-1. In the unzipped folder, double-click **Install on Windows**.
-2. If a blue "Windows protected your PC" box appears, click **More info**, then
-   **Run anyway**. If it asks "Do you want to run this file?", click **Run**.
-3. A window shows each step. The first install downloads about 1.5 GB and takes
-   10 to 20 minutes.
+1. Open the **Start** menu, type **PowerShell**, and open **Windows PowerShell**.
+2. Copy this line, paste it into the blue window (right-click pastes), and press Enter:
+
+   ```powershell
+   irm https://raw.githubusercontent.com/dtylerlinderman-tech/cfc-clipping-studio/main/installer/get.ps1 | iex
+   ```
+
+3. It shows each step. The first install downloads about 1.5 GB and takes 10 to 20
+   minutes.
 4. When it finishes, Clipping Studio opens in your browser. You'll find a
-   **Clipping Studio** shortcut on the Desktop and in the Start menu.
+   **Clipping Studio** shortcut on the Desktop and in the Start menu. You can close
+   the PowerShell window.
 
 ### Mac
 
-1. In the unzipped folder, double-click **Install on Mac**.
-2. If macOS says it "can't be opened" or "can't verify the developer":
-   - Click **Done** (or **OK**).
-   - Open **System Settings → Privacy & Security**, scroll down, and click
-     **Open Anyway** next to "Install on Mac".
-   - Or open **Terminal**, type `bash ` (with a space after it), drag
-     **Install on Mac** into the Terminal window, and press Return.
-3. A Terminal window shows each step. The first install downloads about 1.5 GB and
-   takes 10 to 20 minutes.
+1. Open **Terminal** (press Cmd+Space, type **Terminal**, press Return).
+2. Copy this line, paste it into Terminal, and press Return:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/dtylerlinderman-tech/cfc-clipping-studio/main/installer/get.sh | bash
+   ```
+
+3. It shows each step. The first install downloads about 1.5 GB and takes 10 to 20
+   minutes.
 4. When it finishes, Clipping Studio opens in your browser. You'll find
    **Clipping Studio** on the Desktop, and Spotlight (Cmd+Space) finds it too.
 
-## 3. Use it
+### Or from the ZIP
+
+1. On the repository page, click the green **Code** button, then **Download ZIP**, and
+   unzip it (Windows: right-click it, **Extract All**; Mac: double-click it).
+2. Double-click **Install on Windows** or **Install on Mac** in the unzipped folder.
+   - Windows: if a blue "Windows protected your PC" box appears, click **More info**,
+     then **Run anyway**.
+   - Mac: if it "can't be opened", open **System Settings → Privacy & Security**,
+     scroll down, and click **Open Anyway** next to "Install on Mac".
+
+## 2. Use it
 
 - Open **Clipping Studio** from the shortcut. A small window opens; **leave it open
   while you work**, and close it when you're done. The app itself opens in your
@@ -52,9 +60,13 @@ free space for the app, plus about 2.5 GB for each service you work on.
 
 ## Updating
 
-When there's a new version, download the ZIP again (step 1), unzip it, and run the
-installer again. It replaces the app and keeps your library and settings. Updates take
-a minute or two. The version number is at the bottom of the app's page.
+When there's a new version, a yellow bar at the top of the app says so. Click
+**Update now**: the app closes, a window shows the update (a minute or two), and then
+it opens again by itself. Your library, settings and anything in progress are kept.
+**Check for updates** at the bottom of the page looks straight away.
+
+Running the install line again (or the installer from a new ZIP) also updates it.
+The version number is at the bottom of the app's page.
 
 ## Uninstalling
 

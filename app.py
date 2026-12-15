@@ -11,6 +11,7 @@ next time it starts.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import threading
 import webbrowser
@@ -37,6 +38,7 @@ def main() -> int:
     sys.stderr.reconfigure(errors="replace")
 
     url = f"http://localhost:{args.port}"
+    os.environ["CLIPPING_PORT"] = str(args.port)  # so the Update button reopens it on the same port
     if _already_running(args.port):
         # Opened twice (say, the shortcut clicked again): just show the one that's running.
         print(f"Clipping Studio is already running at {url}; opening it.")

@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import ai, brand, config, db, ideas, jobs, pack
+from . import ai, brand, config, db, ideas, jobs, pack, update
 from .util import StudioError, fmt_time, read_json, slugify
 
 WEB_DIR = config.ROOT / "web"
@@ -92,6 +92,26 @@ def info() -> dict:
             "clip_min": config.CLIP_MIN_SECONDS, "clip_max": config.CLIP_MAX_SECONDS,
             "hl_min": config.HIGHLIGHT_MIN_SECONDS, "hl_max": config.HIGHLIGHT_MAX_SECONDS,
             "hl_count": config.HIGHLIGHT_COUNT, "boot": BOOT, "version": config.VERSION}
+
+
+@app.get("/api/update")
+def update_status(force: bool = False) -> dict:
+    return update.status(force)
+
+
+class UpdateGo(BaseModel):
+    go: bool  # a JSON body, so another website can't start an update from the browser
+
+
+@app.post("/api/update")
+def update_start(body: UpdateGo) -> dict:
+    if not body.go:
+        return {"ok": False}
+    try:
+        update.start()
+    except (OSError, RuntimeError) as e:
+        raise HTTPException(502, f"Couldn't start the update: {e}") from e
+    return {"ok": True}
 
 
 class ChatChoice(BaseModel):

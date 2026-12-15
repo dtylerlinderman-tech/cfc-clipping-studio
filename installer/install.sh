@@ -22,20 +22,28 @@ APP="$INSTALL_DIR/app"
 TOOLS="$INSTALL_DIR/tools"
 VENV="$INSTALL_DIR/venv"
 PY="$VENV/bin/python"
-SHORTCUTS=1; MODELS=1; START=1
-for a in "$@"; do
-  case "$a" in
+SHORTCUTS=1; MODELS=1; START=1; WAIT_PID=""; UPDATE=0
+while [ $# -gt 0 ]; do
+  case "$1" in
     --no-shortcuts) SHORTCUTS=0 ;;
     --no-models) MODELS=0 ;;
     --no-start) START=0 ;;
+    --wait-pid) WAIT_PID="${2:-}"; shift ;;   # the app's Update button: wait for it to close first
+    --update) UPDATE=1 ;;                      # started by the Update button
   esac
+  shift
 done
+if [ -n "$WAIT_PID" ]; then
+  echo "Waiting for Clipping Studio to close..."
+  for _ in $(seq 60); do kill -0 "$WAIT_PID" 2>/dev/null || break; sleep 1; done
+fi
 
 STEPS=7; STEP=0
 say_step() { STEP=$((STEP + 1)); printf '\n\033[36m[%d/%d] %s\033[0m\n' "$STEP" "$STEPS" "$1"; }
 stop_install() {
   printf '\n\033[31mThe install stopped: %s\033[0m\n' "$1"
   echo "Nothing you made is affected. Fix the problem above and run the installer again."
+  if [ "${UPDATE:-0}" = 1 ]; then echo "To keep working meanwhile, open Clipping Studio again from your Desktop."; fi
   exit 1
 }
 trap 'stop_install "a step failed (see the message above)."' ERR

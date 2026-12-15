@@ -12,6 +12,8 @@ load_dotenv(ROOT / ".env")
 
 # The version people see in the app's footer (bump it with each release).
 VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip() if (ROOT / "VERSION").exists() else "dev"
+# Where the Update button gets new versions (the main branch of this GitHub repository).
+UPDATE_REPO = os.getenv("CLIPPING_UPDATE_REPO", "dtylerlinderman-tech/cfc-clipping-studio")
 
 # An installed copy (from the Windows or Mac installer) keeps its own ffmpeg in
 # ../tools/ffmpeg; put it first on PATH so it's found ahead of any other copy.
