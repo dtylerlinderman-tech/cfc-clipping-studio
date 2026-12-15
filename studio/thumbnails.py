@@ -281,16 +281,7 @@ def cutout(img, face, with_junk: bool = False):
     cut = remove(part, session=_session, post_process_mask=True)
     alpha = np.array(cut.getchannel("A"))
     alpha, junk = _only_the_speaker(alpha, (cx - box[0], cy - box[1]), fh)
-    # Fill holes inside the person (gaps the model left in a sleeve or a hand).
-    solid = (alpha > 128).astype(np.uint8)
-    flood = solid.copy()
-    h_, w_ = flood.shape
-    mask = np.zeros((h_ + 2, w_ + 2), np.uint8)
-    for sx, sy in ((0, 0), (w_ - 1, 0)):
-        if flood[sy, sx] == 0:
-            cv2.floodFill(flood, mask, (sx, sy), 2)
-    holes = flood == 0
-    alpha = np.where(holes, 255, alpha).astype(np.uint8)
+    alpha = np.where(_holes(alpha, part, fh), 255, alpha).astype(np.uint8)
     # Pull the edge in a touch and take the stage colour out of the fringe (hair, shoulders).
     alpha = cv2.erode(alpha, np.ones((3, 3), np.uint8), iterations=3)
     alpha = cv2.GaussianBlur(alpha, (3, 3), 0)
@@ -308,6 +299,35 @@ def cutout(img, face, with_junk: bool = False):
     cut = cut.crop((xs.min(), ys.min(), xs.max() + 1, alpha.shape[0]))
     face_frac = (cx - box[0] - xs.min()) / cut.width  # face centre as a fraction of width
     return (cut, face_frac, junk) if with_junk else (cut, face_frac)
+
+
+def _holes(alpha, part, fh: float):
+    """Gaps the model left inside the person (a sleeve, a hand), to be filled in.
+
+    Not the stage showing between an arm and the body: a gap that reaches any edge of the
+    crop (the bottom one too, where the arm and the body run off it) is background, and so
+    is an enclosed gap that is the stage's colour rather than the speaker's.
+    """
+    import cv2
+    gap = (alpha <= 128).astype(np.uint8)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(gap, 4)
+    if n <= 1:
+        return np.zeros(alpha.shape, bool)
+    border = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
+    rgb = np.array(part.convert("RGB")).astype(np.float32)
+    outside = np.isin(labels, border) & (gap > 0)
+    stage = np.median(rgb[outside], axis=0) if outside.any() else None
+    holes = np.zeros(alpha.shape, bool)
+    for i in range(1, n):
+        if i in border:
+            continue
+        here = labels == i
+        if stage is not None and stats[i, cv2.CC_STAT_AREA] > 0.004 * fh * fh:
+            # A bigger gap stays out when it looks like the stage behind the speaker.
+            if np.abs(rgb[here].mean(axis=0) - stage).max() < 40:
+                continue
+        holes |= here
+    return holes
 
 
 def _only_the_speaker(alpha, face_c, fh: float):
