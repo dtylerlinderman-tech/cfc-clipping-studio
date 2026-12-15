@@ -107,7 +107,8 @@ Invoke-Checked "Setting up Python" { & $Uv python install 3.12 --quiet }
 $found = @(& $Uv python find 3.12)
 $Py = if ($found.Count) { "$($found[0])".Trim() } else { "" }
 if (-not $Py -or -not (Test-Path $Py)) { Stop-Install "couldn't find the Python it just installed." }
-Invoke-Checked "Installing the packages" { & $Uv pip install --python $Py --break-system-packages -r (Join-Path $App "requirements.txt") --quiet }
+# yt-dlp is always brought up to date: YouTube changes often and an old copy stops downloading.
+Invoke-Checked "Installing the packages" { & $Uv pip install --python $Py --break-system-packages -r (Join-Path $App "requirements.txt") --upgrade-package yt-dlp --quiet }
 
 # --- 4. ffmpeg ----------------------------------------------------------------------
 Say-Step "Getting ffmpeg (video tools)"
@@ -154,6 +155,15 @@ Say-Step "Getting the CFC fonts and the speech model (about 600 MB the first tim
 $assetArgs = @((Join-Path $PSScriptRoot "setup_assets.py"), "--app", $App, "--icons", $InstallDir)
 if ($NoModels) { $assetArgs += "--no-models" }
 Invoke-Checked "Getting the fonts and models" { & $Py @assetArgs }
+# The quote and carousel images are drawn in a browser. Edge or Chrome is used when
+# installed (Playwright looks in these places); otherwise Playwright's own Chromium (about 150 MB).
+$browsers = foreach ($base in $env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)}) {
+    if ($base) { Join-Path $base "Microsoft\Edge\Application\msedge.exe"; Join-Path $base "Google\Chrome\Application\chrome.exe" }
+}
+if (-not ($browsers | Where-Object { Test-Path $_ })) {
+    Write-Host "  Browser for the image designs..."
+    Invoke-Checked "Getting the browser for images" { & $Py -m playwright install chromium }
+}
 
 # --- 6. settings ------------------------------------------------------------------------
 Say-Step "Saving settings"
@@ -168,22 +178,34 @@ if (-not (Test-Path $EnvFile)) {
     Write-Host "Library folder: $LibraryDir"
 } else { Write-Host "Kept your existing settings." }
 
-# Check the app itself can find ffmpeg, the way it looks when it starts.
+# Check the app loads and finds ffmpeg, the way it does when it starts.
 Push-Location $App
+& $Py -c "import studio.web"
+$loadOk = $LASTEXITCODE -eq 0
 & $Py -c "from studio.util import StudioError, require_ffmpeg`ntry: require_ffmpeg()`nexcept StudioError as e: print(e); raise SystemExit(1)"
 $ffOk = $LASTEXITCODE -eq 0
 Pop-Location
+if (-not $loadOk) {
+    Stop-Install ("some of the app's files couldn't be loaded (see the error above). If it names a file that " +
+        "isn't found, the folder path may be too long for Windows: the app is in $InstallDir.")
+}
 if (-not $ffOk) { Stop-Install "the app can't find ffmpeg (see above)." }
 
 # --- 7. launcher and shortcuts -------------------------------------------------------------
 Say-Step "Adding the Clipping Studio shortcut"
 $Launcher = Join-Path $InstallDir "Clipping Studio.cmd"
+# Point at Python relative to the launcher (%~dp0): the launcher is saved as plain ASCII,
+# so a full path with an accented user name (C:\Users\José\...) would come out garbled.
+$PyRel = $Py
+if ($Py.StartsWith($InstallDir.TrimEnd("\") + "\", [StringComparison]::OrdinalIgnoreCase)) {
+    $PyRel = "%~dp0" + $Py.Substring($InstallDir.TrimEnd("\").Length + 1)
+}
 @(
     "@echo off",
     "title CFC Clipping Studio",
     "echo Starting Clipping Studio. Leave this window open while you work; close it to stop the app.",
     "cd /d `"%~dp0app`"",
-    "`"$Py`" app.py %*",
+    "`"$PyRel`" app.py %*",
     "if errorlevel 1 pause"
 ) | Set-Content -Path $Launcher -Encoding ASCII
 

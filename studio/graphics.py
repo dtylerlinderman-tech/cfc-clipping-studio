@@ -220,7 +220,7 @@ def _shoot(pages: list[str], outs: list[Path]) -> None:
     try:
         from playwright.sync_api import Error as PwError, sync_playwright
     except ImportError as e:
-        raise StudioError("Images need Playwright. Run: .venv\\Scripts\\pip install playwright") from e
+        raise StudioError("Images need Playwright. Run the Clipping Studio installer again.") from e
     with sync_playwright() as p:
         browser = None
         for channel in ("msedge", "chrome", None):
@@ -231,7 +231,7 @@ def _shoot(pages: list[str], outs: list[Path]) -> None:
                 continue
         if browser is None:
             raise StudioError("No browser for making images. Install Microsoft Edge or Google Chrome, "
-                              "or run: .venv\\Scripts\\playwright install chromium")
+                              "then run the Clipping Studio installer again (it fetches one if neither is there).")
         try:
             page = browser.new_page(viewport={"width": W, "height": H})
             for doc, out in zip(pages, outs):

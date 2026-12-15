@@ -84,7 +84,7 @@ def _load_model(device: str | None = None):
         try:
             from faster_whisper import WhisperModel
         except ImportError as e:  # pragma: no cover
-            raise StudioError("faster-whisper is not installed. Run: pip install -r requirements.txt") from e
+            raise StudioError("faster-whisper is not installed. Run the Clipping Studio installer again.") from e
         if _model is None:
             print(f"  Loading the speech model ({config.WHISPER_MODEL}); the first run downloads it...")
         try:

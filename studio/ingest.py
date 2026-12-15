@@ -86,7 +86,7 @@ def _download(url: str, title: str | None, workdir: Path | None = None) -> Video
     try:
         import yt_dlp
     except ImportError as e:  # pragma: no cover
-        raise StudioError("yt-dlp is not installed. Run: pip install -r requirements.txt") from e
+        raise StudioError("yt-dlp is not installed. Run the Clipping Studio installer again.") from e
 
     with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True}) as ydl:
         try:

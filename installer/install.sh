@@ -88,7 +88,8 @@ say_step "Installing Python and the packages (the first time takes a few minutes
 export UV_PYTHON_INSTALL_DIR="$TOOLS/python"
 export UV_PYTHON_PREFERENCE="only-managed"   # never pick up some other Python on this Mac
 [ -x "$PY" ] || "$UV" venv "$VENV" --python 3.12 --quiet
-"$UV" pip install --python "$PY" -r "$APP/requirements.txt" --quiet
+# yt-dlp is always brought up to date: YouTube changes often and an old copy stops downloading.
+"$UV" pip install --python "$PY" -r "$APP/requirements.txt" --upgrade-package yt-dlp --quiet
 
 # --- 4. ffmpeg ----------------------------------------------------------------------
 say_step "Getting ffmpeg (video tools)"
@@ -141,6 +142,12 @@ EOF
 else
   echo "Kept your existing settings."
 fi
+
+# Check the app loads and finds ffmpeg, the way it does when it starts.
+(cd "$APP" && "$PY" -c "import studio.web") || stop_install "some of the app's files couldn't be loaded (see the error above)."
+(cd "$APP" && "$PY" -c "from studio.util import StudioError, require_ffmpeg
+try: require_ffmpeg()
+except StudioError as e: print(e); raise SystemExit(1)") || stop_install "the app can't find ffmpeg (see above)."
 
 # --- 7. launcher and shortcuts -------------------------------------------------------------
 say_step "Adding the Clipping Studio app"
