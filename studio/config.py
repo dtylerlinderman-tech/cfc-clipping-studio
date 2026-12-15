@@ -30,6 +30,9 @@ MEDIA_DIR = Path(os.path.expanduser(os.getenv("CLIPPING_MEDIA_DIR", str(ROOT / "
 # Transcription (faster-whisper). "small.en" is a good balance of speed and
 # accuracy on a laptop; "medium.en" is more accurate and about twice as slow.
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small.en")
+# "auto" uses an NVIDIA GPU when its CUDA libraries work and falls back to the CPU
+# otherwise; "cpu" or "cuda" forces one.
+WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", "auto").strip().lower() or "auto"
 
 # Skip this many minutes at the start of a full service before transcribing: the
 # sermon has started 26-38 minutes in on recent services. Set 0 to transcribe it all.

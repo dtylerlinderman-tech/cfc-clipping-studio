@@ -66,19 +66,62 @@ def intro_skip(duration: float) -> float:
 CHUNK_SECONDS = 600   # transcribe 10 minutes at a time, so a long service fits in memory
 CUT_SEARCH = 30       # look this far back from each 10-minute mark for a quiet spot to cut at
 _model = None
+_model_device = None
+_GPU_ERROR = re.compile(r"cublas|cudnn|cudart|cuda|nvrtc|\.dll|\.so", re.I)
 
 
-def _load_model():
+def _is_gpu_error(e: Exception) -> bool:
+    """A GPU library that is missing or broken. On a PC with an NVIDIA card but no
+    CUDA toolkit, faster-whisper picks the GPU and then fails to load cuBLAS/cuDNN."""
+    return isinstance(e, (RuntimeError, OSError)) and bool(_GPU_ERROR.search(str(e)))
+
+
+def _load_model(device: str | None = None):
     """The speech model, loaded once and kept for the next video."""
-    global _model
-    if _model is None:
+    global _model, _model_device
+    device = device or config.WHISPER_DEVICE
+    if _model is None or (device == "cpu" and _model_device != "cpu"):
         try:
             from faster_whisper import WhisperModel
         except ImportError as e:  # pragma: no cover
             raise StudioError("faster-whisper is not installed. Run: pip install -r requirements.txt") from e
-        print(f"  Loading the speech model ({config.WHISPER_MODEL}); the first run downloads it...")
-        _model = WhisperModel(config.WHISPER_MODEL, device="auto", compute_type="int8")
+        if _model is None:
+            print(f"  Loading the speech model ({config.WHISPER_MODEL}); the first run downloads it...")
+        try:
+            _model = WhisperModel(config.WHISPER_MODEL, device=device, compute_type="int8")
+            _model_device = device
+        except Exception as e:
+            if device == "cpu" or not _is_gpu_error(e):
+                raise
+            return _use_cpu(e)
     return _model
+
+
+def _use_cpu(e: Exception):
+    """Swap to the CPU after the GPU failed."""
+    global _model, _model_device
+    print(f"  The graphics card couldn't be used ({str(e).strip()[:120]}); using the CPU instead.")
+    _model, _model_device = None, None
+    return _load_model("cpu")
+
+
+def _transcribe_chunk(samples: np.ndarray):
+    """Transcribe one chunk, yielding segments as they come, and fall back to the CPU
+    if the GPU libraries fail. They load lazily, so the error comes when the first
+    segment is decoded rather than when the model loads."""
+    kwargs = dict(language="en", word_timestamps=True,
+                  condition_on_previous_text=False)  # stops repeated-line loops during songs
+    try:
+        seg_iter, _info = _load_model().transcribe(samples, **kwargs)
+        first = next(seg_iter, None)
+    except Exception as e:
+        if _model_device == "cpu" or not _is_gpu_error(e):
+            raise
+        seg_iter, _info = _use_cpu(e).transcribe(samples, **kwargs)
+        first = next(seg_iter, None)
+    if first is not None:
+        yield first
+        yield from seg_iter
 
 
 def _read(f: wave.Wave_read, start: int, count: int) -> np.ndarray:
@@ -100,7 +143,7 @@ def _quiet_cut(f: wave.Wave_read, mark: int, rate: int) -> int:
 
 
 def _whisper(wav: Path, duration: float, skip: float = 0.0) -> tuple[list[dict], list[dict]]:
-    model = _load_model()
+    _load_model()
     words: list[dict] = []
     segments: list[dict] = []
     started, last_pct = time.time(), -10
@@ -114,13 +157,7 @@ def _whisper(wav: Path, duration: float, skip: float = 0.0) -> tuple[list[dict],
             # doesn't need its own audio decoder.
             samples = _read(f, pos, cut - pos)
             offset = pos / rate
-            seg_iter, _info = model.transcribe(
-                samples,
-                language="en",
-                word_timestamps=True,
-                condition_on_previous_text=False,  # stops repeated-line loops during songs
-            )
-            for seg in seg_iter:
+            for seg in _transcribe_chunk(samples):
                 segments.append({
                     "s": round(seg.start + offset, 2), "e": round(seg.end + offset, 2), "text": seg.text.strip(),
                     "no_speech": round(seg.no_speech_prob, 3), "logprob": round(seg.avg_logprob, 3),
