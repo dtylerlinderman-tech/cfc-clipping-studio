@@ -10,6 +10,8 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+from . import config  # noqa: F401  puts the installer's own ffmpeg (tools/ffmpeg) on PATH
+
 
 class StudioError(RuntimeError):
     """A problem the user can act on; printed without a traceback."""

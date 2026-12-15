@@ -168,6 +168,13 @@ if (-not (Test-Path $EnvFile)) {
     Write-Host "Library folder: $LibraryDir"
 } else { Write-Host "Kept your existing settings." }
 
+# Check the app itself can find ffmpeg, the way it looks when it starts.
+Push-Location $App
+& $Py -c "from studio.util import StudioError, require_ffmpeg`ntry: require_ffmpeg()`nexcept StudioError as e: print(e); raise SystemExit(1)"
+$ffOk = $LASTEXITCODE -eq 0
+Pop-Location
+if (-not $ffOk) { Stop-Install "the app can't find ffmpeg (see above)." }
+
 # --- 7. launcher and shortcuts -------------------------------------------------------------
 Say-Step "Adding the Clipping Studio shortcut"
 $Launcher = Join-Path $InstallDir "Clipping Studio.cmd"
