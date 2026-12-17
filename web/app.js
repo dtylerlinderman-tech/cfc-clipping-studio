@@ -1779,6 +1779,10 @@ async function checkUpdate(force = false) {
       const u = await checkUpdate(true);
       if (!u || !u.latest) toast("Couldn't reach GitHub to check. Try again later.", true);
       else if (!u.available) toast(`You have the newest version (${u.current}).`);
+      else {  // the bar is at the top of the page: say so, and bring it into view
+        toast(`Version ${u.latest} is available: see the bar at the top of the page.`);
+        $("#update-bar").scrollIntoView({ behavior: "smooth", block: "start" });
+      }
     };
     checkUpdate();
   } catch { /* the page still works */ }
