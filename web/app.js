@@ -575,6 +575,7 @@ async function showVideo(id) {
 // thumbnail). The image is made in the background; this shows it and its settings.
 // Keep in step with THUMB_DESIGNS in studio/thumbnails.py. Covers and thumbnails offer them all.
 const THUMB_DESIGNS = [
+  ["seats", "Empty seats, title and passage only"],
   ["cinema", "Cinematic, title along the bottom"],
   ["dark", "Navy, speaker cut out"],
   ["light", "Light, speaker cut out"],

@@ -77,13 +77,18 @@ THEMES = {
     "words": {"layout": "words", "rule": True, "bg": (2, 52, 63), "big": CREAM, "small": LIGHT,
               "frame": (200, 215, 215, 140), "label_fg": CREAM, "rule_color": RUST, "mark": CREAM,
               "cross": "CFC-Cross_OneColor-White.png"},
+    # Rows of empty chairs in a dark room (brand/stage-seats.jpg): no speaker, just the
+    # sermon title and the passage, in white over the dark wall above the chairs.
+    "seats": {"layout": "seats", "rule": True, "big": (255, 255, 255), "small": (225, 225, 225),
+              "frame": (255, 255, 255, 0), "label_fg": (235, 235, 235), "rule_color": (255, 255, 255),
+              "mark": (255, 255, 255), "cross": "CFC-Cross_OneColor-White.png"},
     "gold": {"bg": (8, 88, 84), "bands": [(6, 80, 77), (12, 97, 92)], "big": GOLD, "small": CREAM, "rule": True,
              "frame": GOLD + (230,), "double_frame": True, "label_fg": CREAM, "rule_color": GOLD,
              "mark": CREAM, "cross": "CFC-Cross_OneColor-White.png"},
 }
 
 # Shown in the thumbnail editor's design list, in this order.
-THUMB_DESIGNS = [("cinema", "Cinematic, title along the bottom"), ("dark", "Navy, speaker cut out"), ("light", "Light, speaker cut out"),
+THUMB_DESIGNS = [("seats", "Empty seats, title and passage only"), ("cinema", "Cinematic, title along the bottom"), ("dark", "Navy, speaker cut out"), ("light", "Light, speaker cut out"),
                  ("red", "Red, speaker cut out"), ("photo", "Stage photo, title on the left"),
                  ("split", "Light blue panel and photo"),
                  ("mono", "Black and gold, black-and-white speaker"), ("sand", "Warm sand, speaker cut out"),
@@ -417,6 +422,34 @@ def _series_background(path: Path, size, wash: list[tuple[float, int]], axis: st
     return Image.alpha_composite(art, layer)
 
 
+SEATS = BRAND_DIR / "stage-seats.jpg"
+
+
+def _seats_background(size):
+    """The empty-chairs photo filling the frame. In a tall frame the chairs sit along the
+    bottom and the dark wall above them is carried up to the top."""
+    from PIL import Image, ImageFilter, ImageOps
+    W, H = size
+    if not SEATS.exists():
+        return Image.new("RGBA", size, (12, 12, 13, 255))
+    art = Image.open(SEATS).convert("RGB")
+    if W / H >= art.width / art.height * 0.8:
+        return ImageOps.fit(art, size, Image.LANCZOS).convert("RGBA")
+    # Tall: the photo across the bottom, wider than the frame so the chairs stay big.
+    s = max(W * 1.7 / art.width, 1)
+    pic = art.resize((int(art.width * s), int(art.height * s)), Image.LANCZOS)
+    pic = pic.crop(((pic.width - W) // 2, 0, (pic.width - W) // 2 + W, pic.height))
+    top = H - pic.height
+    # The wall: the photo's top rows, stretched up and blurred, so it continues smoothly.
+    wall = pic.crop((0, 0, W, max(8, pic.height // 6))).resize((W, H), Image.LANCZOS)
+    canvas = Image.new("RGB", size)
+    canvas.paste(wall.filter(ImageFilter.GaussianBlur(30)), (0, 0))
+    fade = np.clip(np.linspace(-1, 4, pic.height), 0, 1)  # blend the seam over the first fifth
+    mask = Image.fromarray((np.tile(fade[:, None], (1, W)) * 255).astype(np.uint8))
+    canvas.paste(pic, (0, top), mask)
+    return canvas.convert("RGBA")
+
+
 def _frame(canvas, theme: dict, inset: int, width: int) -> None:
     from PIL import Image, ImageDraw
     layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
@@ -619,10 +652,16 @@ def sermon_thumbnail(video: str, title_lines: list[tuple[str, str]], label: str,
     W, H = 1280, 720
     t = THEMES["dark"] if series_art else THEMES.get(theme, THEMES["dark"])
     layout = "cutout" if series_art else t.get("layout", "cutout")
-    if layout != "words":
+    if layout not in ("words", "seats"):
         person, face_frac, img, face = _frame_and_person(video, start, end, at, step=10)
     mark_at, mark_h = None, 84
-    if layout == "photo":  # the stage shot itself, darkened on the left under the title
+    if layout == "seats":  # the empty chairs, title and passage over the dark wall
+        canvas = _seats_background((W, H))
+        _wash(canvas, (0, 0, 0), [(0, 90), (0.45, 70), (0.7, 0), (1, 0)], "y")
+        bottom = _title(canvas, title_lines, (150, 70, W - 150, 330), t, align="center")
+        _passage(canvas, label, 0, bottom + 28, 30, t, align_center=W // 2, rule_w=120)
+        mark_at, mark_h = "left", 56
+    elif layout == "photo":  # the stage shot itself, darkened on the left under the title
         canvas = _photo(img, face, (W, H), face_x=0.70, zoom=1.3)
         _wash(canvas, t["wash"], [(0, 235), (0.38, 200), (0.58, 60), (0.75, 0), (1, 0)], "x")
         _wash(canvas, t["wash"], [(0, 0), (0.7, 0), (1, 120)], "y")
@@ -687,10 +726,15 @@ def clip_cover(video: str, start: float, end: float, title_lines: list[tuple[str
     W, H = 1080, 1920
     t = THEMES["dark"] if series_art else THEMES.get(theme, THEMES["dark"])
     layout = "cutout" if series_art else t.get("layout", "cutout")
-    if layout != "words":
+    if layout not in ("words", "seats"):
         person, face_frac, img, face = _frame_and_person(video, start, end, at, step=1.5)
     mark_x, mark_y, mark_h = None, 170, 110
-    if layout == "cinema":  # full-height stage shot, the words big over the lower part
+    if layout == "seats":  # the empty chairs along the bottom, the words above them
+        canvas = _seats_background((W, H))
+        bottom = _title(canvas, title_lines, (110, 560, W - 110, 1000), t, align="center")
+        _passage(canvas, label, 0, bottom + 44, 38, t, align_center=W // 2, rule_w=160)
+        mark_y, mark_h = 330, 90
+    elif layout == "cinema":  # full-height stage shot, the words big over the lower part
         canvas = _photo(img, face, (W, H), face_x=0.5, zoom=1.1, face_y=0.2)
         _wash(canvas, t.get("wash", (0, 0, 0)), [(0, 120), (0.14, 0), (0.48, 0), (0.66, 200), (1, 250)], "y")
         bottom = _title(canvas, title_lines, (90, 1250, W - 90, 1620), t, align="center")

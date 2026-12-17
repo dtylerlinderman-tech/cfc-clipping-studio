@@ -556,7 +556,7 @@ def thumb_settings(v: dict) -> dict:
         lead, title = (x.strip() for x in title.split(":", 1))
         if not v.get("series_id"):
             label = lead
-    base = {"lines": split_title(title), "label": label, "at": None, "theme": "cinema",
+    base = {"lines": split_title(title), "label": label, "at": None, "theme": "seats",
             "use_series": False, "state": None, "file": None, "version": 0, "error": None}
     return {**base, **(v.get("thumb") or {})}
 
